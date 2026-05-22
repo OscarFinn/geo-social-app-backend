@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Claude Code
+.claude
+
+# Rust build output
+/target
+
+# SQLx offline query cache
+.sqlx
+
+# Project context
+CLAUDE.md

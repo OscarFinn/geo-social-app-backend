@@ -1,0 +1,158 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+fn default_limit() -> u32 { 50 }
+fn default_offset() -> u32 { 0 }
+
+// ── Shared response types ─────────────────────────────────────────────────────
+
+/// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
+#[derive(Debug, Serialize)]
+pub struct Post {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub username: String,
+    pub body: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub upvotes: i32,
+    pub downvotes: i32,
+    pub created_at: DateTime<Utc>,
+    pub media_urls: Vec<String>,
+}
+
+/// Slim map tile — one per hex, returned by /posts/map.
+#[derive(Serialize)]
+pub struct MapPost {
+    pub cell_id: String,
+    pub resolution: u8,
+    pub post_count: i64,
+    pub top_post_id: Uuid,
+    pub top_post_image: Option<String>,
+}
+
+/// Aggregate cluster — returned by /posts/discovery.
+#[derive(Serialize)]
+pub struct DiscoveryCluster {
+    pub h3_r11: String,
+    pub post_count: i64,
+}
+
+/// Slim deleted-post entry — returned by /me/posts/deleted.
+#[derive(Serialize)]
+pub struct DeletedPostSummary {
+    pub id: Uuid,
+    pub preview: String,
+    pub first_image: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub deleted_at: DateTime<Utc>,
+}
+
+// ── Filtering and sorting ─────────────────────────────────────────────────────
+
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum SortOrder {
+    #[default]
+    Score,
+    New,
+}
+
+/// Additive time filter passed to DB functions.
+/// - months only  → those calendar months across all years
+/// - range only   → everything within the date range
+/// - both         → those months within the date range
+pub struct PostFilter {
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub months: Option<Vec<i32>>,
+}
+
+// ── Request bodies ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct CreatePostRequest {
+    pub body: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub media_urls: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct VoteRequest {
+    pub direction: VoteDirection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoteDirection {
+    Up,
+    Down,
+}
+
+impl VoteDirection {
+    pub fn as_str(&self) -> &str {
+        match self {
+            VoteDirection::Up => "up",
+            VoteDirection::Down => "down",
+        }
+    }
+}
+
+// ── Query param structs ───────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct MapQuery {
+    pub resolution: u8,
+    /// Comma-separated H3 cell IDs from the client viewport.
+    pub cells: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    /// Comma-separated month numbers 1–12, e.g. "6,7,8" for summer.
+    pub months: Option<String>,
+    #[serde(default)]
+    pub sort: SortOrder,
+}
+
+#[derive(Deserialize)]
+pub struct FeedQuery {
+    pub resolution: u8,
+    pub cell: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub months: Option<String>,
+    #[serde(default)]
+    pub sort: SortOrder,
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+    #[serde(default = "default_offset")]
+    pub offset: u32,
+}
+
+#[derive(Deserialize)]
+pub struct GetPostQuery {
+    pub lat: f64,
+    pub lng: f64,
+}
+
+#[derive(Deserialize)]
+pub struct DiscoveryQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub months: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct MyPostsQuery {
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+    #[serde(default = "default_offset")]
+    pub offset: u32,
+}

@@ -1,0 +1,92 @@
+#![allow(dead_code)]
+
+use axum::{body::Body, http::Request, Router};
+use backend::{config::Config, state::AppState};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+pub fn test_state(pool: PgPool) -> AppState {
+    AppState::new(pool, Config {
+        database_url: String::new(),
+        jwt_secret: "test-secret".to_string(),
+        port: 0,
+    })
+}
+
+pub fn post_json(uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+pub fn authed_post(uri: &str, body: Value, token: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+pub fn authed_delete(uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method("DELETE")
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+pub fn get(uri: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap()
+}
+
+pub async fn response_json(resp: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+pub fn authed_get(uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap()
+}
+
+pub async fn register(app: &Router, username: &str, email: &str, password: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": username,
+            "email": email,
+            "password": password,
+        })))
+        .await
+        .unwrap();
+    response_json(resp).await["token"].as_str().unwrap().to_string()
+}
+
+pub async fn create_post(app: &Router, token: &str, lat: f64, lng: f64) -> String {
+    let resp = app
+        .clone()
+        .oneshot(authed_post("/posts", json!({
+            "body": "a test post",
+            "lat": lat,
+            "lng": lng,
+            "media_urls": [],
+        }), token))
+        .await
+        .unwrap();
+    response_json(resp).await["id"].as_str().unwrap().to_string()
+}

@@ -1,0 +1,233 @@
+use axum::{
+    extract::{Path, Query, State},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use uuid::Uuid;
+use crate::{
+    auth::middleware::AuthUser,
+    error::AppError,
+    state::AppState,
+};
+use super::{
+    db::{
+        apply_vote, get_discovery_clusters, get_feed_posts, get_map_posts, get_my_deleted_posts,
+        get_my_posts, get_post_by_id, hard_delete_post, insert_post, remove_vote, restore_post,
+        soft_delete_post, READABLE_RADIUS_M,
+    },
+    models::{
+        CreatePostRequest, DiscoveryQuery, FeedQuery, GetPostQuery, MapQuery, MyPostsQuery,
+        PostFilter, VoteRequest,
+    },
+};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/posts", post(create_post))
+        .route("/posts/map", get(map_posts))
+        .route("/posts/feed", get(feed))
+        .route("/posts/discovery", get(discovery))
+        .route("/posts/{id}", get(get_post).delete(delete_post))
+        .route("/posts/{id}/vote", post(vote).delete(unvote))
+        .route("/posts/{id}/restore", post(restore_post_handler))
+        .route("/posts/{id}/permanent", delete(permanent_delete_post))
+        .route("/me/posts", get(my_posts))
+        .route("/me/posts/deleted", get(my_deleted_posts))
+}
+
+fn validate_coords(lat: f64, lng: f64) -> Result<(), AppError> {
+    if lat < -90.0 || lat > 90.0 {
+        return Err(AppError::BadRequest("lat must be between -90 and 90".into()));
+    }
+    if lng < -180.0 || lng > 180.0 {
+        return Err(AppError::BadRequest("lng must be between -180 and 180".into()));
+    }
+    Ok(())
+}
+
+fn parse_months(raw: &str) -> Result<Vec<i32>, AppError> {
+    raw.split(',')
+        .map(|s| {
+            let m: i32 = s.trim().parse()
+                .map_err(|_| AppError::BadRequest(format!("invalid month '{s}'")))?;
+            if m < 1 || m > 12 {
+                return Err(AppError::BadRequest(format!("month {m} out of range 1–12")));
+            }
+            Ok(m)
+        })
+        .collect()
+}
+
+fn build_filter(
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+    months: Option<String>,
+) -> Result<PostFilter, AppError> {
+    let months = months.as_deref().map(parse_months).transpose()?;
+    Ok(PostFilter { from, to, months })
+}
+
+/// Haversine distance in metres between two lat/lng points.
+fn haversine_m(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+    const R: f64 = 6_371_000.0;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlng = (lng2 - lng1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlng / 2.0).sin().powi(2);
+    R * 2.0 * a.sqrt().asin()
+}
+
+async fn create_post(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<CreatePostRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(body.lat, body.lng)?;
+    let post_id = insert_post(
+        &state.pool,
+        auth.user_id,
+        &body.body,
+        body.lat,
+        body.lng,
+        &body.media_urls,
+    )
+    .await?;
+    Ok(Json(serde_json::json!({ "id": post_id })))
+}
+
+async fn map_posts(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Query(params): Query<MapQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let cells: Vec<String> = params.cells
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let posts = get_map_posts(
+        &state.pool,
+        params.resolution,
+        &cells,
+        params.lat,
+        params.lng,
+        &filter,
+        params.sort,
+    )
+    .await?;
+    Ok(Json(serde_json::json!(posts)))
+}
+
+async fn feed(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Query(params): Query<FeedQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let posts = get_feed_posts(
+        &state.pool,
+        params.resolution,
+        &params.cell,
+        params.lat,
+        params.lng,
+        &filter,
+        params.sort,
+        params.limit,
+        params.offset,
+    )
+    .await?;
+    Ok(Json(serde_json::json!(posts)))
+}
+
+async fn discovery(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Query(params): Query<DiscoveryQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter).await?;
+    Ok(Json(serde_json::json!(clusters)))
+}
+
+async fn get_post(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(params): Query<GetPostQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let post = get_post_by_id(&state.pool, id).await?;
+    // Post authors can read their own post from anywhere.
+    if auth.user_id != post.user_id {
+        if haversine_m(params.lat, params.lng, post.lat, post.lng) > READABLE_RADIUS_M {
+            return Err(AppError::Forbidden);
+        }
+    }
+    Ok(Json(serde_json::json!(post)))
+}
+
+async fn delete_post(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    soft_delete_post(&state.pool, id, auth.user_id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn restore_post_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    restore_post(&state.pool, id, auth.user_id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn permanent_delete_post(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    hard_delete_post(&state.pool, id, auth.user_id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn vote(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<VoteRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    apply_vote(&state.pool, id, auth.user_id, body.direction.as_str()).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn unvote(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    remove_vote(&state.pool, id, auth.user_id).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn my_posts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<MyPostsQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
+    Ok(Json(serde_json::json!(posts)))
+}
+
+async fn my_deleted_posts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
+    Ok(Json(serde_json::json!(posts)))
+}
