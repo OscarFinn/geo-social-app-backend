@@ -3,7 +3,7 @@ use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
 use crate::error::AppError;
-use super::models::{DeletedPostSummary, DiscoveryCluster, MapPost, Post, PostFilter, SortOrder};
+use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, MapPost, Post, PostFilter, PostStats, SortOrder};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
@@ -311,8 +311,9 @@ pub async fn apply_vote(
 
     sqlx::query(
         "UPDATE posts SET
-            upvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
-            downvotes = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down')
+            upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
+            downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
+            activity_at = now()
          WHERE id = $1",
     )
     .bind(post_id)
@@ -333,8 +334,9 @@ pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<
 
     sqlx::query(
         "UPDATE posts SET
-            upvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
-            downvotes = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down')
+            upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
+            downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
+            activity_at = now()
          WHERE id = $1",
     )
     .bind(post_id)
@@ -343,6 +345,82 @@ pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<
 
     tx.commit().await?;
     Ok(())
+}
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+
+pub async fn get_post_stats(
+    pool: &PgPool,
+    post_ids: &[Uuid],
+    caller_id: Uuid,
+) -> Result<Vec<PostStats>, AppError> {
+    if post_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut qb = QueryBuilder::new(
+        "SELECT p.id AS post_id, p.upvotes, p.downvotes,
+                (SELECT direction FROM votes WHERE post_id = p.id AND user_id = "
+    );
+    qb.push_bind(caller_id);
+    qb.push(
+        ") AS user_vote,
+                (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
+         FROM posts p
+         WHERE p.id = ANY("
+    );
+    qb.push_bind(post_ids);
+    qb.push(") AND p.deleted_at IS NULL");
+
+    let rows = qb.build().fetch_all(pool).await?;
+    Ok(rows.iter().map(|row| PostStats {
+        post_id: row.get("post_id"),
+        upvotes: row.get("upvotes"),
+        downvotes: row.get("downvotes"),
+        user_vote: row.get("user_vote"),
+        comment_count: row.get("comment_count"),
+    }).collect())
+}
+
+// ── Feed changed ──────────────────────────────────────────────────────────────
+
+pub async fn get_feed_changed(
+    pool: &PgPool,
+    resolution: u8,
+    cell: &str,
+    lat: f64,
+    lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+) -> Result<FeedChangedResult, AppError> {
+    let col = resolution_to_column(resolution)?;
+
+    // Check whether any post in this cell was created or soft-deleted after `since`.
+    let mut feed_qb = QueryBuilder::new(format!(
+        "SELECT EXISTS(SELECT 1 FROM posts p WHERE p.{col} = "
+    ));
+    feed_qb.push_bind(cell);
+    feed_qb.push(" AND (p.created_at > ");
+    feed_qb.push_bind(since);
+    feed_qb.push(" OR (p.deleted_at IS NOT NULL AND p.deleted_at > ");
+    feed_qb.push_bind(since);
+    feed_qb.push("))");               // closes deleted_at group then created_at/OR group
+    push_st_dwithin(&mut feed_qb, lat, lng, READABLE_RADIUS_M);
+    feed_qb.push(")");                // closes EXISTS(
+
+    let feed_changed: bool = feed_qb.build_query_scalar().fetch_one(pool).await?;
+
+    // Find active posts in this cell whose engagement changed after `since`.
+    let mut stats_qb = QueryBuilder::new(format!(
+        "SELECT p.id FROM posts p WHERE p.{col} = "
+    ));
+    stats_qb.push_bind(cell);
+    stats_qb.push(" AND p.deleted_at IS NULL AND p.activity_at > ");
+    stats_qb.push_bind(since);
+    push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
+
+    let rows = stats_qb.build().fetch_all(pool).await?;
+    let stats_changed: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+
+    Ok(FeedChangedResult { feed_changed, stats_changed })
 }
 
 // ── Soft delete / restore / permanent delete ──────────────────────────────────

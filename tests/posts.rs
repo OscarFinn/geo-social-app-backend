@@ -2,6 +2,7 @@ mod helpers;
 
 use axum::http::StatusCode;
 use backend::build_app;
+use chrono::Utc;
 use h3o::{LatLng, Resolution};
 use serde_json::json;
 use sqlx::PgPool;
@@ -502,13 +503,12 @@ async fn vote_updates_post(pool: PgPool) {
         .await
         .unwrap();
     let resp = app
-        .oneshot(authed_get(
-            &format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}"),
-            &token,
-        ))
+        .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
         .await
         .unwrap();
-    assert_eq!(response_json(resp).await["upvotes"], 1);
+    let stats = response_json(resp).await;
+    assert_eq!(stats[0]["upvotes"], 1);
+    assert_eq!(stats[0]["user_vote"], "up");
 }
 
 #[sqlx::test]
@@ -543,13 +543,12 @@ async fn unvote_removes_vote_and_updates_counts(pool: PgPool) {
         .unwrap();
     assert_eq!(unvote.status(), StatusCode::OK);
     let resp = app
-        .oneshot(authed_get(
-            &format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}"),
-            &token,
-        ))
+        .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
         .await
         .unwrap();
-    assert_eq!(response_json(resp).await["upvotes"], 0);
+    let stats = response_json(resp).await;
+    assert_eq!(stats[0]["upvotes"], 0);
+    assert!(stats[0]["user_vote"].is_null());
 }
 
 #[sqlx::test]
@@ -933,6 +932,326 @@ async fn me_posts_pagination(pool: PgPool) {
     .await;
     assert_eq!(page1.as_array().unwrap().len(), 2);
     assert_eq!(page2.as_array().unwrap().len(), 1);
+}
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_stats_requires_auth(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let resp = app
+        .oneshot(get(&format!("/posts/stats?ids={post_id}")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn get_stats_returns_vote_counts(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    app.clone()
+        .oneshot(authed_post(
+            &format!("/posts/{post_id}/vote"),
+            json!({ "direction": "up" }),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let resp = app
+        .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let stats = response_json(resp).await;
+    assert_eq!(stats[0]["post_id"], post_id);
+    assert_eq!(stats[0]["upvotes"], 1);
+    assert_eq!(stats[0]["downvotes"], 0);
+}
+
+#[sqlx::test]
+async fn get_stats_user_vote_is_null_when_not_voted(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let resp = app
+        .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
+        .await
+        .unwrap();
+    assert!(response_json(resp).await[0]["user_vote"].is_null());
+}
+
+#[sqlx::test]
+async fn get_stats_user_vote_is_per_caller(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let alice = register(&app, "alice", "alice@example.com", "secret123").await;
+    let bob = register(&app, "bob", "bob@example.com", "secret123").await;
+    let post_id = create_post(&app, &alice, LONDON_LAT, LONDON_LNG).await;
+    app.clone()
+        .oneshot(authed_post(&format!("/posts/{post_id}/vote"), json!({ "direction": "up" }), &alice))
+        .await.unwrap();
+    app.clone()
+        .oneshot(authed_post(&format!("/posts/{post_id}/vote"), json!({ "direction": "down" }), &bob))
+        .await.unwrap();
+    // Each caller sees their own vote, not the other's.
+    let alice_stats = response_json(
+        app.clone().oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &alice)).await.unwrap()
+    ).await;
+    assert_eq!(alice_stats[0]["user_vote"], "up");
+    let bob_stats = response_json(
+        app.oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &bob)).await.unwrap()
+    ).await;
+    assert_eq!(bob_stats[0]["user_vote"], "down");
+}
+
+#[sqlx::test]
+async fn get_stats_comment_count_reflects_comments(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    for body in ["first", "second"] {
+        app.clone()
+            .oneshot(authed_post(
+                &format!("/posts/{post_id}/comments"),
+                json!({ "body": body }),
+                &token,
+            ))
+            .await
+            .unwrap();
+    }
+    let resp = app
+        .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
+        .await
+        .unwrap();
+    assert_eq!(response_json(resp).await[0]["comment_count"], 2);
+}
+
+#[sqlx::test]
+async fn get_stats_handles_multiple_post_ids(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let id_a = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let id_b = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let resp = app
+        .oneshot(authed_get(&format!("/posts/stats?ids={id_a},{id_b}"), &token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test]
+async fn get_stats_ignores_unknown_ids(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let resp = app
+        .oneshot(authed_get(
+            "/posts/stats?ids=00000000-0000-0000-0000-000000000000",
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 0);
+}
+
+// ── Feed changed ──────────────────────────────────────────────────────────────
+
+fn since_now() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+}
+
+#[sqlx::test]
+async fn feed_changed_requires_auth(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let since = since_now();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(get(&format!(
+            "/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"
+        )))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn feed_changed_nothing_new_returns_false(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    // Capture since AFTER the post exists — nothing new should be detected.
+    let since = since_now();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = response_json(resp).await;
+    assert_eq!(body["feed_changed"], false);
+    assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
+}
+
+#[sqlx::test]
+async fn feed_changed_detects_new_post(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    // Capture since BEFORE creating the post.
+    let since = since_now();
+    create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response_json(resp).await["feed_changed"], true);
+}
+
+#[sqlx::test]
+async fn feed_changed_detects_deleted_post(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    // Capture since BEFORE deleting.
+    let since = since_now();
+    app.clone()
+        .oneshot(authed_delete(&format!("/posts/{post_id}"), &token))
+        .await
+        .unwrap();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response_json(resp).await["feed_changed"], true);
+}
+
+#[sqlx::test]
+async fn feed_changed_detects_vote_change(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    // Capture since BEFORE voting.
+    let since = since_now();
+    app.clone()
+        .oneshot(authed_post(
+            &format!("/posts/{post_id}/vote"),
+            json!({ "direction": "up" }),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    // No new or deleted posts, but the post's activity_at was touched by the vote.
+    assert_eq!(body["feed_changed"], false);
+    let stats_changed: Vec<&str> = body["stats_changed"].as_array().unwrap()
+        .iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(stats_changed.contains(&post_id.as_str()));
+}
+
+#[sqlx::test]
+async fn feed_changed_detects_comment_added(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    // Capture since BEFORE adding the comment.
+    let since = since_now();
+    app.clone()
+        .oneshot(authed_post(
+            &format!("/posts/{post_id}/comments"),
+            json!({ "body": "hello" }),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let stats_changed: Vec<&str> = body["stats_changed"].as_array().unwrap()
+        .iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(stats_changed.contains(&post_id.as_str()));
+}
+
+#[sqlx::test]
+async fn feed_changed_only_includes_affected_posts_in_stats(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let id_a = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let id_b = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    let since = since_now();
+    // Only vote on post A — post B's activity_at should not change.
+    app.clone()
+        .oneshot(authed_post(
+            &format!("/posts/{id_a}/vote"),
+            json!({ "direction": "up" }),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let cell = london_cell(Resolution::Fourteen);
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let stats_changed: Vec<&str> = body["stats_changed"].as_array().unwrap()
+        .iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(stats_changed.contains(&id_a.as_str()));
+    assert!(!stats_changed.contains(&id_b.as_str()));
+}
+
+#[sqlx::test]
+async fn feed_changed_out_of_range_ignored(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    // Capture since BEFORE creating the post.
+    let since = since_now();
+    create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    // Poll from Edinburgh — the London post is out of range, nothing should fire.
+    let edinburgh_cell = LatLng::new(EDINBURGH_LAT, EDINBURGH_LNG)
+        .unwrap()
+        .to_cell(Resolution::Fourteen)
+        .to_string();
+    let resp = app
+        .oneshot(authed_get(
+            &format!("/posts/feed/changed?resolution=14&cell={edinburgh_cell}&lat={EDINBURGH_LAT}&lng={EDINBURGH_LNG}&since={since}"),
+            &token,
+        ))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    assert_eq!(body["feed_changed"], false);
+    assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
 }
 
 // ── Me: deleted posts ─────────────────────────────────────────────────────────

@@ -10,6 +10,8 @@ pub async fn insert_comment(
     user_id: Uuid,
     body: &str,
 ) -> Result<Uuid, AppError> {
+    let mut tx = pool.begin().await?;
+
     let row = sqlx::query(
         "INSERT INTO comments (post_id, user_id, body)
          VALUES ($1, $2, $3)
@@ -18,7 +20,7 @@ pub async fn insert_comment(
     .bind(post_id)
     .bind(user_id)
     .bind(body)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| match e {
         sqlx::Error::Database(ref db_err) if db_err.constraint() == Some("comments_post_id_fkey") => {
@@ -27,6 +29,12 @@ pub async fn insert_comment(
         e => AppError::Internal(e.into()),
     })?;
 
+    sqlx::query("UPDATE posts SET activity_at = now() WHERE id = $1")
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
     Ok(row.get("id"))
 }
 
@@ -61,24 +69,37 @@ pub async fn delete_comment(
     caller_id: Uuid,
 ) -> Result<(), AppError> {
     // Allow deletion if the caller authored the comment OR owns the post it belongs to.
-    let result = sqlx::query(
+    // RETURNING post_id so we can update activity_at on the parent post.
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query(
         "DELETE FROM comments
          WHERE id = $1
            AND (user_id = $2
-                OR post_id IN (SELECT id FROM posts WHERE user_id = $2))",
+                OR post_id IN (SELECT id FROM posts WHERE user_id = $2))
+         RETURNING post_id",
     )
     .bind(comment_id)
     .bind(caller_id)
-    .execute(pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    if result.rows_affected() == 0 {
+    let Some(row) = row else {
+        drop(tx);
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM comments WHERE id = $1)")
             .bind(comment_id)
             .fetch_one(pool)
             .await?;
         return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
-    }
+    };
+
+    let post_id: Uuid = row.get("post_id");
+    sqlx::query("UPDATE posts SET activity_at = now() WHERE id = $1")
+        .bind(post_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
     Ok(())
 }
 

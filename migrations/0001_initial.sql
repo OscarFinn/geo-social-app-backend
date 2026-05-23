@@ -26,8 +26,9 @@ CREATE TABLE posts (
     h3_r14     text NOT NULL,
     upvotes    integer NOT NULL DEFAULT 0,
     downvotes  integer NOT NULL DEFAULT 0,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    deleted_at timestamptz NULL
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    deleted_at  timestamptz NULL,
+    activity_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX idx_posts_h3_r11     ON posts(h3_r11);
@@ -35,7 +36,8 @@ CREATE INDEX idx_posts_h3_r12     ON posts(h3_r12);
 CREATE INDEX idx_posts_h3_r13     ON posts(h3_r13);
 CREATE INDEX idx_posts_h3_r14     ON posts(h3_r14);
 CREATE INDEX idx_posts_created_at ON posts(created_at DESC);
-CREATE INDEX idx_posts_deleted_at ON posts(deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX idx_posts_deleted_at  ON posts(deleted_at)  WHERE deleted_at IS NOT NULL;
+CREATE INDEX idx_posts_activity_at ON posts(activity_at DESC);
 CREATE INDEX idx_posts_location  ON posts USING GIST(location);
 
 -- Post media (ordered, multiple images per post)

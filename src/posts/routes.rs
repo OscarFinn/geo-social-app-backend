@@ -11,13 +11,13 @@ use crate::{
 };
 use super::{
     db::{
-        apply_vote, get_discovery_clusters, get_feed_posts, get_map_posts, get_my_deleted_posts,
-        get_my_posts, get_post_by_id, hard_delete_post, insert_post, remove_vote, restore_post,
-        soft_delete_post, READABLE_RADIUS_M,
+        apply_vote, get_discovery_clusters, get_feed_changed, get_feed_posts,
+        get_map_posts, get_my_deleted_posts, get_my_posts, get_post_by_id, get_post_stats,
+        hard_delete_post, insert_post, remove_vote, restore_post, soft_delete_post, READABLE_RADIUS_M,
     },
     models::{
-        CreatePostRequest, DiscoveryQuery, FeedQuery, GetPostQuery, MapQuery, MyPostsQuery,
-        PostFilter, VoteRequest,
+        CreatePostRequest, DiscoveryQuery, FeedChangedQuery, FeedQuery, GetPostQuery, MapQuery,
+        MyPostsQuery, PostFilter, StatsQuery, VoteRequest,
     },
 };
 
@@ -26,6 +26,8 @@ pub fn routes() -> Router<AppState> {
         .route("/posts", post(create_post))
         .route("/posts/map", get(map_posts))
         .route("/posts/feed", get(feed))
+        .route("/posts/feed/changed", get(feed_changed))
+        .route("/posts/stats", get(stats))
         .route("/posts/discovery", get(discovery))
         .route("/posts/{id}", get(get_post).delete(delete_post))
         .route("/posts/{id}/vote", post(vote).delete(unvote))
@@ -151,6 +153,36 @@ async fn discovery(
     let filter = build_filter(params.from, params.to, params.months)?;
     let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter).await?;
     Ok(Json(serde_json::json!(clusters)))
+}
+
+async fn stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<StatsQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let ids: Vec<uuid::Uuid> = params.ids
+        .split(',')
+        .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
+        .collect::<Result<_, _>>()?;
+    let result = get_post_stats(&state.pool, &ids, auth.user_id).await?;
+    Ok(Json(serde_json::json!(result)))
+}
+
+async fn feed_changed(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Query(params): Query<FeedChangedQuery>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let result = get_feed_changed(
+        &state.pool,
+        params.resolution,
+        &params.cell,
+        params.lat,
+        params.lng,
+        params.since,
+    ).await?;
+    Ok(Json(serde_json::json!(result)))
 }
 
 async fn get_post(

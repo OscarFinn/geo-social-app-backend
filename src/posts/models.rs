@@ -41,6 +41,16 @@ pub struct DiscoveryCluster {
     pub post_count: i64,
 }
 
+/// Engagement stats only — returned by /posts/stats for incremental refresh.
+#[derive(Debug, Serialize)]
+pub struct PostStats {
+    pub post_id: Uuid,
+    pub upvotes: i32,
+    pub downvotes: i32,
+    pub user_vote: Option<String>,
+    pub comment_count: i64,
+}
+
 /// Slim deleted-post entry — returned by /me/posts/deleted.
 #[derive(Serialize)]
 pub struct DeletedPostSummary {
@@ -157,4 +167,25 @@ pub struct MyPostsQuery {
     pub limit: u32,
     #[serde(default = "default_offset")]
     pub offset: u32,
+}
+
+#[derive(Deserialize)]
+pub struct StatsQuery {
+    /// Comma-separated post UUIDs.
+    pub ids: String,
+}
+
+#[derive(Deserialize)]
+pub struct FeedChangedQuery {
+    pub resolution: u8,
+    pub cell: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+pub struct FeedChangedResult {
+    pub feed_changed: bool,
+    pub stats_changed: Vec<Uuid>,
 }
