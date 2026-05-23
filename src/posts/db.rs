@@ -64,7 +64,7 @@ fn push_st_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, ra
     qb.push(format!("), 4326)::geography, {radius_m})"));
 }
 
-fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>) {
+fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     qb.push(
         "SELECT p.id, p.user_id, u.username, p.body,
                 ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
@@ -72,7 +72,13 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>) {
                 COALESCE(
                     ARRAY_AGG(pm.url ORDER BY pm.\"order\") FILTER (WHERE pm.url IS NOT NULL),
                     ARRAY[]::text[]
-                ) AS media_urls
+                ) AS media_urls,
+                (SELECT direction FROM votes WHERE post_id = p.id AND user_id = "
+    );
+    qb.push_bind(caller_id);
+    qb.push(
+        ") AS user_vote,
+                (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
          FROM posts p
          JOIN users u ON u.id = p.user_id
          LEFT JOIN post_media pm ON pm.post_id = p.id"
@@ -91,6 +97,8 @@ fn row_to_post(row: &sqlx::postgres::PgRow) -> Post {
         downvotes: row.get("downvotes"),
         created_at: row.get("created_at"),
         media_urls: row.get("media_urls"),
+        user_vote: row.get("user_vote"),
+        comment_count: row.get("comment_count"),
     }
 }
 
@@ -202,6 +210,7 @@ pub async fn get_feed_posts(
     sort: SortOrder,
     limit: u32,
     offset: u32,
+    caller_id: Uuid,
 ) -> Result<Vec<Post>, AppError> {
     let col = resolution_to_column(resolution)?;
     let order_expr = match sort {
@@ -210,7 +219,7 @@ pub async fn get_feed_posts(
     };
 
     let mut qb = QueryBuilder::new("");
-    push_post_select(&mut qb);
+    push_post_select(&mut qb, caller_id);
     qb.push(format!(" WHERE p.{col} = "));
     qb.push_bind(cell);
     qb.push(" AND p.deleted_at IS NULL");
@@ -227,25 +236,14 @@ pub async fn get_feed_posts(
 
 // ── Single post ───────────────────────────────────────────────────────────────
 
-pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid) -> Result<Post, AppError> {
-    let row = sqlx::query(
-        "SELECT p.id, p.user_id, u.username, p.body,
-                ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
-                p.upvotes, p.downvotes, p.created_at,
-                COALESCE(
-                    ARRAY_AGG(pm.url ORDER BY pm.\"order\") FILTER (WHERE pm.url IS NOT NULL),
-                    ARRAY[]::text[]
-                ) AS media_urls
-         FROM posts p
-         JOIN users u ON u.id = p.user_id
-         LEFT JOIN post_media pm ON pm.post_id = p.id
-         WHERE p.id = $1 AND p.deleted_at IS NULL
-         GROUP BY p.id, u.username",
-    )
-    .bind(post_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| match e {
+pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid) -> Result<Post, AppError> {
+    let mut qb = QueryBuilder::new("");
+    push_post_select(&mut qb, caller_id);
+    qb.push(" WHERE p.id = ");
+    qb.push_bind(post_id);
+    qb.push(" AND p.deleted_at IS NULL GROUP BY p.id, u.username");
+
+    let row = qb.build().fetch_one(pool).await.map_err(|e| match e {
         sqlx::Error::RowNotFound => AppError::NotFound,
         e => AppError::Internal(e.into()),
     })?;
@@ -417,7 +415,7 @@ pub async fn get_my_posts(
     offset: u32,
 ) -> Result<Vec<Post>, AppError> {
     let mut qb = QueryBuilder::new("");
-    push_post_select(&mut qb);
+    push_post_select(&mut qb, user_id);
     qb.push(" WHERE p.user_id = ");
     qb.push_bind(user_id);
     qb.push(" AND p.deleted_at IS NULL GROUP BY p.id, u.username ORDER BY p.created_at DESC LIMIT ");
@@ -513,7 +511,7 @@ mod tests {
     async fn insert_post_stores_body_and_location(pool: PgPool) {
         let user_id = seed_user(&pool).await;
         let post_id = insert_post(&pool, user_id, "hello world", LAT, LNG, &[]).await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.body, "hello world");
         assert!((post.lat - LAT).abs() < 1e-6);
         assert!((post.lng - LNG).abs() < 1e-6);
@@ -528,13 +526,13 @@ mod tests {
             "https://cdn.example.com/b.jpg".to_string(),
         ];
         let post_id = insert_post(&pool, user_id, "with media", LAT, LNG, &urls).await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.media_urls, urls);
     }
 
     #[sqlx::test]
     async fn get_post_by_id_not_found(pool: PgPool) {
-        let err = get_post_by_id(&pool, Uuid::new_v4()).await.unwrap_err();
+        let err = get_post_by_id(&pool, Uuid::new_v4(), Uuid::new_v4()).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
     }
 
@@ -577,7 +575,7 @@ mod tests {
         insert_post(&pool, user_id, "hello world", LAT, LNG, &[]).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0, user_id)
             .await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -592,7 +590,7 @@ mod tests {
         apply_vote(&pool, id_b, user_id, "up").await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0, user_id)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_b);
@@ -606,7 +604,7 @@ mod tests {
         let id_new = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-01T12:00:00Z")).await;
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, 0)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, 0, user_id)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_new);
@@ -623,7 +621,7 @@ mod tests {
         let posts = get_feed_posts(
             &pool, 14, &cell, LAT, LNG,
             &PostFilter { from: None, to: None, months: Some(vec![6]) },
-            SortOrder::Score, 50, 0,
+            SortOrder::Score, 50, 0, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -644,7 +642,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: None,
             },
-            SortOrder::Score, 50, 0,
+            SortOrder::Score, 50, 0, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -666,7 +664,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: Some(vec![6]),
             },
-            SortOrder::Score, 50, 0,
+            SortOrder::Score, 50, 0, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -680,9 +678,9 @@ mod tests {
             insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, &[]).await.unwrap();
         }
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 0)
+        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 0, user_id)
             .await.unwrap();
-        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 3)
+        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 3, user_id)
             .await.unwrap();
         assert_eq!(page1.len(), 3);
         assert_eq!(page2.len(), 2);
@@ -695,7 +693,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         let post_id = insert_post(&pool, user_id, "vote me", LAT, LNG, &[]).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 1);
         assert_eq!(post.downvotes, 0);
     }
@@ -706,7 +704,7 @@ mod tests {
         let post_id = insert_post(&pool, user_id, "flip me", LAT, LNG, &[]).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
         apply_vote(&pool, post_id, user_id, "down").await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 0);
         assert_eq!(post.downvotes, 1);
     }
@@ -717,7 +715,7 @@ mod tests {
         let post_id = insert_post(&pool, user_id, "unvote me", LAT, LNG, &[]).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
         remove_vote(&pool, post_id, user_id).await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 0);
     }
 
@@ -726,7 +724,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         let post_id = insert_post(&pool, user_id, "no vote", LAT, LNG, &[]).await.unwrap();
         remove_vote(&pool, post_id, user_id).await.unwrap();
-        let post = get_post_by_id(&pool, post_id).await.unwrap();
+        let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 0);
     }
 
@@ -737,7 +735,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, &[]).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
-        let err = get_post_by_id(&pool, post_id).await.unwrap_err();
+        let err = get_post_by_id(&pool, post_id, user_id).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
     }
 
@@ -771,7 +769,7 @@ mod tests {
         let post_id = insert_post(&pool, user_id, "restore me", LAT, LNG, &[]).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         restore_post(&pool, post_id, user_id).await.unwrap();
-        get_post_by_id(&pool, post_id).await.unwrap();
+        get_post_by_id(&pool, post_id, user_id).await.unwrap();
     }
 
     #[sqlx::test]

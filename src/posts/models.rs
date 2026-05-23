@@ -20,6 +20,8 @@ pub struct Post {
     pub downvotes: i32,
     pub created_at: DateTime<Utc>,
     pub media_urls: Vec<String>,
+    pub user_vote: Option<String>,
+    pub comment_count: i64,
 }
 
 /// Slim map tile — one per hex, returned by /posts/map.

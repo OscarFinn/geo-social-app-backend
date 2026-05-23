@@ -121,7 +121,7 @@ async fn map_posts(
 
 async fn feed(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<FeedQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -136,6 +136,7 @@ async fn feed(
         params.sort,
         params.limit,
         params.offset,
+        auth.user_id,
     )
     .await?;
     Ok(Json(serde_json::json!(posts)))
@@ -159,7 +160,7 @@ async fn get_post(
     Query(params): Query<GetPostQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_coords(params.lat, params.lng)?;
-    let post = get_post_by_id(&state.pool, id).await?;
+    let post = get_post_by_id(&state.pool, id, auth.user_id).await?;
     // Post authors can read their own post from anywhere.
     if auth.user_id != post.user_id {
         if haversine_m(params.lat, params.lng, post.lat, post.lng) > READABLE_RADIUS_M {
