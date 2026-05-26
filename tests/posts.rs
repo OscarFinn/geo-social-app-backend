@@ -1095,8 +1095,7 @@ async fn feed_changed_nothing_new_returns_empty(pool: PgPool) {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = response_json(resp).await;
-    assert_eq!(body["added"].as_array().unwrap().len(), 0);
-    assert_eq!(body["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(body["added_count"], 0);
     assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
     assert!(body["next_since"].is_string());
 }
@@ -1117,11 +1116,8 @@ async fn feed_changed_detects_new_post(pool: PgPool) {
         .await
         .unwrap();
     let body = response_json(resp).await;
-    let added = body["added"].as_array().unwrap();
-    assert_eq!(added.len(), 1);
-    assert_eq!(added[0]["id"], post_id);
-    assert!(added[0]["body"].is_string());
-    assert_eq!(body["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(body["added_count"], 1);
+    assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test]
@@ -1144,10 +1140,8 @@ async fn feed_changed_detects_deleted_post(pool: PgPool) {
         .await
         .unwrap();
     let body = response_json(resp).await;
-    let removed: Vec<&str> = body["removed"].as_array().unwrap()
-        .iter().map(|v| v.as_str().unwrap()).collect();
-    assert!(removed.contains(&post_id.as_str()));
-    assert_eq!(body["added"].as_array().unwrap().len(), 0);
+    assert_eq!(body["added_count"], 0);
+    assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test]
@@ -1174,9 +1168,8 @@ async fn feed_changed_detects_vote_change(pool: PgPool) {
         .await
         .unwrap();
     let body = response_json(resp).await;
-    // No new or deleted posts — only stats changed via activity_at.
-    assert_eq!(body["added"].as_array().unwrap().len(), 0);
-    assert_eq!(body["removed"].as_array().unwrap().len(), 0);
+    // No new posts — only stats changed via activity_at.
+    assert_eq!(body["added_count"], 0);
     let stats_changed: Vec<&str> = body["stats_changed"].as_array().unwrap()
         .iter().map(|v| v.as_str().unwrap()).collect();
     assert!(stats_changed.contains(&post_id.as_str()));
@@ -1262,8 +1255,7 @@ async fn feed_changed_out_of_range_ignored(pool: PgPool) {
         .await
         .unwrap();
     let body = response_json(resp).await;
-    assert_eq!(body["added"].as_array().unwrap().len(), 0);
-    assert_eq!(body["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(body["added_count"], 0);
     assert_eq!(body["stats_changed"].as_array().unwrap().len(), 0);
 }
 

@@ -390,39 +390,24 @@ pub async fn get_feed_changed(
     lat: f64,
     lng: f64,
     since: chrono::DateTime<chrono::Utc>,
-    caller_id: Uuid,
 ) -> Result<FeedChangedResult, AppError> {
     // Capture next_since server-side so the client never relies on its own clock.
     let next_since = chrono::Utc::now();
 
     let col = resolution_to_column(resolution)?;
 
-    // Full post objects for posts created after `since` in this cell.
-    let mut added_qb = QueryBuilder::new("");
-    push_post_select(&mut added_qb, caller_id);
-    added_qb.push(format!(" WHERE p.{col} = "));
+    // Count of posts created after `since` in this cell — drives the "N new posts" banner.
+    let mut added_qb = QueryBuilder::new(format!(
+        "SELECT COUNT(*) FROM posts p WHERE p.{col} = "
+    ));
     added_qb.push_bind(cell);
     added_qb.push(" AND p.deleted_at IS NULL AND p.created_at > ");
     added_qb.push_bind(since);
     push_st_dwithin(&mut added_qb, lat, lng, READABLE_RADIUS_M);
-    added_qb.push(" GROUP BY p.id, u.username ORDER BY p.created_at DESC");
 
-    let added_rows = added_qb.build().fetch_all(pool).await?;
-    let added: Vec<Post> = added_rows.iter().map(row_to_post).collect();
+    let added_count: i64 = added_qb.build_query_scalar().fetch_one(pool).await?;
 
-    // IDs of posts soft-deleted after `since` in this cell.
-    let mut removed_qb = QueryBuilder::new(format!(
-        "SELECT p.id FROM posts p WHERE p.{col} = "
-    ));
-    removed_qb.push_bind(cell);
-    removed_qb.push(" AND p.deleted_at IS NOT NULL AND p.deleted_at > ");
-    removed_qb.push_bind(since);
-    push_st_dwithin(&mut removed_qb, lat, lng, READABLE_RADIUS_M);
-
-    let removed_rows = removed_qb.build().fetch_all(pool).await?;
-    let removed: Vec<Uuid> = removed_rows.iter().map(|r| r.get("id")).collect();
-
-    // IDs of active posts whose engagement changed after `since`.
+    // IDs of active posts whose engagement changed after `since` (excludes new posts).
     let mut stats_qb = QueryBuilder::new(format!(
         "SELECT p.id FROM posts p WHERE p.{col} = "
     ));
@@ -436,7 +421,7 @@ pub async fn get_feed_changed(
     let stats_rows = stats_qb.build().fetch_all(pool).await?;
     let stats_changed: Vec<Uuid> = stats_rows.iter().map(|r| r.get("id")).collect();
 
-    Ok(FeedChangedResult { added, removed, stats_changed, next_since })
+    Ok(FeedChangedResult { added_count, stats_changed, next_since })
 }
 
 // ── Soft delete / restore / permanent delete ──────────────────────────────────

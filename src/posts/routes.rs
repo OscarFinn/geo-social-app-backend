@@ -170,7 +170,7 @@ async fn stats(
 
 async fn feed_changed(
     State(state): State<AppState>,
-    auth: AuthUser,
+    _auth: AuthUser,
     Query(params): Query<FeedChangedQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -181,7 +181,6 @@ async fn feed_changed(
         params.lat,
         params.lng,
         params.since,
-        auth.user_id,
     ).await?;
     Ok(Json(serde_json::json!(result)))
 }
