@@ -427,7 +427,9 @@ pub async fn get_feed_changed(
         "SELECT p.id FROM posts p WHERE p.{col} = "
     ));
     stats_qb.push_bind(cell);
-    stats_qb.push(" AND p.deleted_at IS NULL AND p.activity_at > ");
+    stats_qb.push(" AND p.deleted_at IS NULL AND p.created_at <= ");
+    stats_qb.push_bind(since);
+    stats_qb.push(" AND p.activity_at > ");
     stats_qb.push_bind(since);
     push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
 
