@@ -186,6 +186,8 @@ pub struct FeedChangedQuery {
 
 #[derive(Serialize)]
 pub struct FeedChangedResult {
-    pub feed_changed: bool,
+    pub added: Vec<Post>,
+    pub removed: Vec<Uuid>,
     pub stats_changed: Vec<Uuid>,
+    pub next_since: DateTime<Utc>,
 }

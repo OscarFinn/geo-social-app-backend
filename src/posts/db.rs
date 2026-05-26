@@ -390,25 +390,39 @@ pub async fn get_feed_changed(
     lat: f64,
     lng: f64,
     since: chrono::DateTime<chrono::Utc>,
+    caller_id: Uuid,
 ) -> Result<FeedChangedResult, AppError> {
+    // Capture next_since server-side so the client never relies on its own clock.
+    let next_since = chrono::Utc::now();
+
     let col = resolution_to_column(resolution)?;
 
-    // Check whether any post in this cell was created or soft-deleted after `since`.
-    let mut feed_qb = QueryBuilder::new(format!(
-        "SELECT EXISTS(SELECT 1 FROM posts p WHERE p.{col} = "
+    // Full post objects for posts created after `since` in this cell.
+    let mut added_qb = QueryBuilder::new("");
+    push_post_select(&mut added_qb, caller_id);
+    added_qb.push(format!(" WHERE p.{col} = "));
+    added_qb.push_bind(cell);
+    added_qb.push(" AND p.deleted_at IS NULL AND p.created_at > ");
+    added_qb.push_bind(since);
+    push_st_dwithin(&mut added_qb, lat, lng, READABLE_RADIUS_M);
+    added_qb.push(" GROUP BY p.id, u.username ORDER BY p.created_at DESC");
+
+    let added_rows = added_qb.build().fetch_all(pool).await?;
+    let added: Vec<Post> = added_rows.iter().map(row_to_post).collect();
+
+    // IDs of posts soft-deleted after `since` in this cell.
+    let mut removed_qb = QueryBuilder::new(format!(
+        "SELECT p.id FROM posts p WHERE p.{col} = "
     ));
-    feed_qb.push_bind(cell);
-    feed_qb.push(" AND (p.created_at > ");
-    feed_qb.push_bind(since);
-    feed_qb.push(" OR (p.deleted_at IS NOT NULL AND p.deleted_at > ");
-    feed_qb.push_bind(since);
-    feed_qb.push("))");               // closes deleted_at group then created_at/OR group
-    push_st_dwithin(&mut feed_qb, lat, lng, READABLE_RADIUS_M);
-    feed_qb.push(")");                // closes EXISTS(
+    removed_qb.push_bind(cell);
+    removed_qb.push(" AND p.deleted_at IS NOT NULL AND p.deleted_at > ");
+    removed_qb.push_bind(since);
+    push_st_dwithin(&mut removed_qb, lat, lng, READABLE_RADIUS_M);
 
-    let feed_changed: bool = feed_qb.build_query_scalar().fetch_one(pool).await?;
+    let removed_rows = removed_qb.build().fetch_all(pool).await?;
+    let removed: Vec<Uuid> = removed_rows.iter().map(|r| r.get("id")).collect();
 
-    // Find active posts in this cell whose engagement changed after `since`.
+    // IDs of active posts whose engagement changed after `since`.
     let mut stats_qb = QueryBuilder::new(format!(
         "SELECT p.id FROM posts p WHERE p.{col} = "
     ));
@@ -417,10 +431,10 @@ pub async fn get_feed_changed(
     stats_qb.push_bind(since);
     push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
 
-    let rows = stats_qb.build().fetch_all(pool).await?;
-    let stats_changed: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+    let stats_rows = stats_qb.build().fetch_all(pool).await?;
+    let stats_changed: Vec<Uuid> = stats_rows.iter().map(|r| r.get("id")).collect();
 
-    Ok(FeedChangedResult { feed_changed, stats_changed })
+    Ok(FeedChangedResult { added, removed, stats_changed, next_since })
 }
 
 // ── Soft delete / restore / permanent delete ──────────────────────────────────
