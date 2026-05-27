@@ -37,7 +37,7 @@ pub struct MapPost {
 /// Aggregate cluster — returned by /posts/discovery.
 #[derive(Serialize)]
 pub struct DiscoveryCluster {
-    pub h3_r11: String,
+    pub cell_id: String,
     pub post_count: i64,
 }
 

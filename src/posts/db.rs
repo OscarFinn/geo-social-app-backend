@@ -28,17 +28,19 @@ fn lat_lng_to_cells(lat: f64, lng: f64, resolution: Resolution, radius_m: f64) -
 /// Used by route handlers for viewport culling before hitting the DB.
 pub fn cells_within_radius(lat: f64, lng: f64, resolution: u8, radius_m: f64) -> Result<Vec<String>, AppError> {
     let res = Resolution::try_from(resolution)
-        .map_err(|_| AppError::BadRequest("resolution must be 11, 12, 13 or 14".into()))?;
+        .map_err(|_| AppError::BadRequest("resolution must be 9–14".into()))?;
     lat_lng_to_cells(lat, lng, res, radius_m)
 }
 
 fn resolution_to_column(resolution: u8) -> Result<&'static str, AppError> {
     match resolution {
+        9  => Ok("h3_r9"),
+        10 => Ok("h3_r10"),
         11 => Ok("h3_r11"),
         12 => Ok("h3_r12"),
         13 => Ok("h3_r13"),
         14 => Ok("h3_r14"),
-        _ => Err(AppError::BadRequest("resolution must be 11, 12, 13 or 14".into())),
+        _ => Err(AppError::BadRequest("resolution must be 9–14".into())),
     }
 }
 
@@ -115,6 +117,8 @@ pub async fn insert_post(
     let ll = LatLng::new(lat, lng)
         .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
 
+    let h3_r9  = ll.to_cell(Resolution::Nine).to_string();
+    let h3_r10 = ll.to_cell(Resolution::Ten).to_string();
     let h3_r11 = ll.to_cell(Resolution::Eleven).to_string();
     let h3_r12 = ll.to_cell(Resolution::Twelve).to_string();
     let h3_r13 = ll.to_cell(Resolution::Thirteen).to_string();
@@ -124,12 +128,12 @@ pub async fn insert_post(
     let mut tx = pool.begin().await?;
 
     let row = sqlx::query(
-        "INSERT INTO posts (user_id, body, location, h3_r11, h3_r12, h3_r13, h3_r14)
-         VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7)
+        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
+         VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9)
          RETURNING id",
     )
     .bind(user_id).bind(body).bind(&wkt)
-    .bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
+    .bind(&h3_r9).bind(&h3_r10).bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -259,22 +263,22 @@ pub async fn get_discovery_clusters(
     lng: f64,
     filter: &PostFilter,
 ) -> Result<Vec<DiscoveryCluster>, AppError> {
-    let cells = lat_lng_to_cells(lat, lng, Resolution::Eleven, DISCOVERY_RADIUS_M)?;
+    let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
 
     let mut qb = QueryBuilder::new(
-        "SELECT p.h3_r11, COUNT(*) AS post_count
+        "SELECT p.h3_r9 AS cell_id, COUNT(*) AS post_count
          FROM posts p
-         WHERE p.h3_r11 = ANY("
+         WHERE p.h3_r9 = ANY("
     );
     qb.push_bind(cells.as_slice());
     qb.push(") AND p.deleted_at IS NULL");
     push_filter_conditions(&mut qb, filter);
-    qb.push(" GROUP BY p.h3_r11 ORDER BY post_count DESC");
+    qb.push(" GROUP BY p.h3_r9 ORDER BY post_count DESC");
 
     let rows = qb.build().fetch_all(pool).await?;
 
     Ok(rows.iter().map(|row| DiscoveryCluster {
-        h3_r11: row.get("h3_r11"),
+        cell_id: row.get("cell_id"),
         post_count: row.get("post_count"),
     }).collect())
 }
@@ -562,18 +566,20 @@ mod tests {
 
     async fn seed_post_at(pool: &PgPool, user_id: Uuid, lat: f64, lng: f64, created_at: DateTime<Utc>) -> Uuid {
         let ll = LatLng::new(lat, lng).unwrap();
+        let h3_r9  = ll.to_cell(Resolution::Nine).to_string();
+        let h3_r10 = ll.to_cell(Resolution::Ten).to_string();
         let h3_r11 = ll.to_cell(Resolution::Eleven).to_string();
         let h3_r12 = ll.to_cell(Resolution::Twelve).to_string();
         let h3_r13 = ll.to_cell(Resolution::Thirteen).to_string();
         let h3_r14 = ll.to_cell(Resolution::Fourteen).to_string();
         let wkt = format!("POINT({lng} {lat})");
         sqlx::query(
-            "INSERT INTO posts (user_id, body, location, h3_r11, h3_r12, h3_r13, h3_r14, created_at)
-             VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $5, $6, $7)
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, created_at)
+             VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $5, $6, $7, $8, $9)
              RETURNING id",
         )
         .bind(user_id).bind(&wkt)
-        .bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
+        .bind(&h3_r9).bind(&h3_r10).bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
         .bind(created_at)
         .fetch_one(pool).await.unwrap().get("id")
     }

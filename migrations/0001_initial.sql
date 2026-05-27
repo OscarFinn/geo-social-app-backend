@@ -10,16 +10,20 @@ CREATE TABLE users (
 );
 
 -- Posts
--- H3 resolutions are placeholder values pending real-world testing:
---   h3_r11 (~76m)  — readable zone coarse / discovery zone
---   h3_r12 (~29m)  — readable zone mid
---   h3_r13 (~10m)  — readable zone fine
---   h3_r14 (~4m)   — readable zone maximum
+-- H3 resolutions stored per post:
+--   h3_r9  (~174km²) — discovery zone
+--   h3_r10 (~65km²)  — readable zone coarse
+--   h3_r11 (~25km²)  — readable zone mid
+--   h3_r12 (~10km²)  — readable zone fine
+--   h3_r13 (~4km²)   — readable zone finer
+--   h3_r14 (~1km²)   — readable zone maximum
 CREATE TABLE posts (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    uuid NOT NULL REFERENCES users(id),
     body       text NOT NULL,
     location   geometry(Point, 4326) NOT NULL,
+    h3_r9      text NOT NULL,
+    h3_r10     text NOT NULL,
     h3_r11     text NOT NULL,
     h3_r12     text NOT NULL,
     h3_r13     text NOT NULL,
@@ -31,6 +35,8 @@ CREATE TABLE posts (
     activity_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE INDEX idx_posts_h3_r9      ON posts(h3_r9);
+CREATE INDEX idx_posts_h3_r10     ON posts(h3_r10);
 CREATE INDEX idx_posts_h3_r11     ON posts(h3_r11);
 CREATE INDEX idx_posts_h3_r12     ON posts(h3_r12);
 CREATE INDEX idx_posts_h3_r13     ON posts(h3_r13);

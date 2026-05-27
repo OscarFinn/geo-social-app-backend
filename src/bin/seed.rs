@@ -14,9 +14,11 @@ fn hash_pw(pw: &str) -> String {
         .to_string()
 }
 
-fn h3_cells(lat: f64, lng: f64) -> (String, String, String, String) {
+fn h3_cells(lat: f64, lng: f64) -> (String, String, String, String, String, String) {
     let ll = LatLng::new(lat, lng).unwrap();
     (
+        ll.to_cell(Resolution::Nine).to_string(),
+        ll.to_cell(Resolution::Ten).to_string(),
         ll.to_cell(Resolution::Eleven).to_string(),
         ll.to_cell(Resolution::Twelve).to_string(),
         ll.to_cell(Resolution::Thirteen).to_string(),
@@ -133,16 +135,16 @@ async fn main() -> anyhow::Result<()> {
     println!("Seeding {} posts...", posts.len());
     let mut post_ids: Vec<Uuid> = Vec::new();
     for (user_id, lat, lng, body, media_url) in posts {
-        let (r11, r12, r13, r14) = h3_cells(*lat, *lng);
+        let (r9, r10, r11, r12, r13, r14) = h3_cells(*lat, *lng);
         let wkt = format!("POINT({lng} {lat})");
         let mut tx = pool.begin().await?;
         let post_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO posts (user_id, body, location, h3_r11, h3_r12, h3_r13, h3_r14)
-             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7)
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
+             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9)
              RETURNING id",
         )
         .bind(user_id).bind(body).bind(&wkt)
-        .bind(&r11).bind(&r12).bind(&r13).bind(&r14)
+        .bind(&r9).bind(&r10).bind(&r11).bind(&r12).bind(&r13).bind(&r14)
         .fetch_one(&mut *tx)
         .await?;
         if let Some(url) = media_url {
