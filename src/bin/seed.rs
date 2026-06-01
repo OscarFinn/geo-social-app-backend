@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let pool = PgPoolOptions::new().max_connections(5).connect(&url).await?;
 
     println!("Clearing existing data...");
-    sqlx::query("TRUNCATE votes, comments, post_media, posts, users CASCADE")
+    sqlx::query("TRUNCATE votes, comments, posts, users CASCADE")
         .execute(&pool)
         .await?;
 
@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
     //   Brixton       — 3 posts
     //   Greenwich     — 3 posts
 
-    // (author, lat, lng, body, media_url)
+    // (author, lat, lng, body, image_url)
     let posts: &[(Uuid, f64, f64, &str, Option<&str>)] = &[
         // Soho
         (alice, 51.5130, -0.1310, "Great coffee spot in Soho, always busy on weekends", Some("https://picsum.photos/seed/soho1/800/600")),
@@ -134,28 +134,20 @@ async fn main() -> anyhow::Result<()> {
 
     println!("Seeding {} posts...", posts.len());
     let mut post_ids: Vec<Uuid> = Vec::new();
-    for (user_id, lat, lng, body, media_url) in posts {
+    for (user_id, lat, lng, body, image_url) in posts {
         let (r9, r10, r11, r12, r13, r14) = h3_cells(*lat, *lng);
         let wkt = format!("POINT({lng} {lat})");
-        let mut tx = pool.begin().await?;
+        let post_type = if image_url.is_some() { "camera" } else { "text_only" };
         let post_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
-             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9)
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type)
+             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9, $10, $11::post_type)
              RETURNING id",
         )
         .bind(user_id).bind(body).bind(&wkt)
         .bind(&r9).bind(&r10).bind(&r11).bind(&r12).bind(&r13).bind(&r14)
-        .fetch_one(&mut *tx)
+        .bind(image_url).bind(post_type)
+        .fetch_one(&pool)
         .await?;
-        if let Some(url) = media_url {
-            sqlx::query(
-                "INSERT INTO post_media (post_id, url, \"order\") VALUES ($1, $2, 0)",
-            )
-            .bind(post_id).bind(url)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
         post_ids.push(post_id);
     }
 

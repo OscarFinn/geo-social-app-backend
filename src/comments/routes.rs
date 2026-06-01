@@ -1,5 +1,6 @@
 use axum::{
     extract::{Path, State},
+    http::StatusCode,
     routing::{delete, get},
     Json, Router,
 };
@@ -11,7 +12,7 @@ use crate::{
 };
 use super::{
     db::{delete_comment, get_comments_for_post, insert_comment},
-    models::CreateCommentRequest,
+    models::{Comment, CreateCommentRequest, IdResponse},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -24,9 +25,9 @@ async fn list_comments(
     State(state): State<AppState>,
     _auth: AuthUser,
     Path(post_id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<Comment>>, AppError> {
     let comments = get_comments_for_post(&state.pool, post_id).await?;
-    Ok(Json(serde_json::json!(comments)))
+    Ok(Json(comments))
 }
 
 async fn create_comment(
@@ -34,16 +35,22 @@ async fn create_comment(
     auth: AuthUser,
     Path(post_id): Path<Uuid>,
     Json(body): Json<CreateCommentRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<IdResponse>, AppError> {
+    if body.body.is_empty() {
+        return Err(AppError::BadRequest("body cannot be empty".into()));
+    }
+    if body.body.len() > 500 {
+        return Err(AppError::BadRequest("body cannot exceed 500 characters".into()));
+    }
     let comment_id = insert_comment(&state.pool, post_id, auth.user_id, &body.body).await?;
-    Ok(Json(serde_json::json!({ "id": comment_id })))
+    Ok(Json(IdResponse { id: comment_id }))
 }
 
 async fn delete_comment_handler(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(comment_id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     delete_comment(&state.pool, comment_id, auth.user_id).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }

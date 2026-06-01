@@ -7,6 +7,20 @@ fn default_offset() -> u32 { 0 }
 
 // ── Shared response types ─────────────────────────────────────────────────────
 
+#[derive(Serialize)]
+pub struct IdResponse {
+    pub id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
+#[sqlx(type_name = "post_type", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum PostType {
+    Camera,
+    Album,
+    TextOnly,
+}
+
 /// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
 #[derive(Debug, Serialize)]
 pub struct Post {
@@ -16,10 +30,11 @@ pub struct Post {
     pub body: String,
     pub lat: f64,
     pub lng: f64,
+    pub image_url: Option<String>,
+    pub post_type: PostType,
     pub upvotes: i32,
     pub downvotes: i32,
     pub created_at: DateTime<Utc>,
-    pub media_urls: Vec<String>,
     pub user_vote: Option<String>,
     pub comment_count: i64,
 }
@@ -88,7 +103,8 @@ pub struct CreatePostRequest {
     pub body: String,
     pub lat: f64,
     pub lng: f64,
-    pub media_urls: Vec<String>,
+    pub image_url: Option<String>,
+    pub post_type: PostType,
 }
 
 #[derive(Deserialize)]

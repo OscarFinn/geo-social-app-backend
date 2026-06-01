@@ -3,7 +3,7 @@ use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
 use crate::error::AppError;
-use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, MapPost, Post, PostFilter, PostStats, SortOrder};
+use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, MapPost, Post, PostFilter, PostStats, PostType, SortOrder};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
@@ -70,11 +70,8 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     qb.push(
         "SELECT p.id, p.user_id, u.username, p.body,
                 ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
+                p.image_url, p.post_type,
                 p.upvotes, p.downvotes, p.created_at,
-                COALESCE(
-                    ARRAY_AGG(pm.url ORDER BY pm.\"order\") FILTER (WHERE pm.url IS NOT NULL),
-                    ARRAY[]::text[]
-                ) AS media_urls,
                 (SELECT direction FROM votes WHERE post_id = p.id AND user_id = "
     );
     qb.push_bind(caller_id);
@@ -82,8 +79,7 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
         ") AS user_vote,
                 (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
          FROM posts p
-         JOIN users u ON u.id = p.user_id
-         LEFT JOIN post_media pm ON pm.post_id = p.id"
+         JOIN users u ON u.id = p.user_id"
     );
 }
 
@@ -95,10 +91,11 @@ fn row_to_post(row: &sqlx::postgres::PgRow) -> Post {
         body: row.get("body"),
         lat: row.get("lat"),
         lng: row.get("lng"),
+        image_url: row.get("image_url"),
+        post_type: row.get("post_type"),
         upvotes: row.get("upvotes"),
         downvotes: row.get("downvotes"),
         created_at: row.get("created_at"),
-        media_urls: row.get("media_urls"),
         user_vote: row.get("user_vote"),
         comment_count: row.get("comment_count"),
     }
@@ -112,7 +109,8 @@ pub async fn insert_post(
     body: &str,
     lat: f64,
     lng: f64,
-    media_urls: &[String],
+    image_url: Option<&str>,
+    post_type: PostType,
 ) -> Result<Uuid, AppError> {
     let ll = LatLng::new(lat, lng)
         .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
@@ -125,30 +123,17 @@ pub async fn insert_post(
     let h3_r14 = ll.to_cell(Resolution::Fourteen).to_string();
     let wkt = format!("POINT({lng} {lat})");
 
-    let mut tx = pool.begin().await?;
-
-    let row = sqlx::query(
-        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
-         VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9)
+    let post_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, media_source)
+         VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id",
     )
     .bind(user_id).bind(body).bind(&wkt)
     .bind(&h3_r9).bind(&h3_r10).bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
-    .fetch_one(&mut *tx)
+    .bind(image_url).bind(post_type)
+    .fetch_one(pool)
     .await?;
 
-    let post_id: Uuid = row.get("id");
-
-    for (i, url) in media_urls.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO post_media (post_id, url, \"order\") VALUES ($1, $2, $3)",
-        )
-        .bind(post_id).bind(url).bind(i as i32)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    tx.commit().await?;
     Ok(post_id)
 }
 
@@ -177,9 +162,7 @@ pub async fn get_map_posts(
                 p.{col} AS cell_id,
                 p.id AS top_post_id,
                 COUNT(*) OVER (PARTITION BY p.{col}) AS post_count,
-                (SELECT pm.url FROM post_media pm
-                 WHERE pm.post_id = p.id
-                 ORDER BY pm.\"order\" LIMIT 1) AS top_post_image
+                p.image_url AS top_post_image
          FROM posts p
          WHERE p.{col} = ANY("
     ));
@@ -229,7 +212,7 @@ pub async fn get_feed_posts(
     qb.push(" AND p.deleted_at IS NULL");
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
-    qb.push(format!(" GROUP BY p.id, u.username ORDER BY {order_expr} LIMIT "));
+    qb.push(format!(" ORDER BY {order_expr} LIMIT "));
     qb.push_bind(limit as i64);
     qb.push(" OFFSET ");
     qb.push_bind(offset as i64);
@@ -245,7 +228,7 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid) -> Re
     push_post_select(&mut qb, caller_id);
     qb.push(" WHERE p.id = ");
     qb.push_bind(post_id);
-    qb.push(" AND p.deleted_at IS NULL GROUP BY p.id, u.username");
+    qb.push(" AND p.deleted_at IS NULL");
 
     let row = qb.build().fetch_one(pool).await.map_err(|e| match e {
         sqlx::Error::RowNotFound => AppError::NotFound,
@@ -501,7 +484,7 @@ pub async fn get_my_posts(
     push_post_select(&mut qb, user_id);
     qb.push(" WHERE p.user_id = ");
     qb.push_bind(user_id);
-    qb.push(" AND p.deleted_at IS NULL GROUP BY p.id, u.username ORDER BY p.created_at DESC LIMIT ");
+    qb.push(" AND p.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT ");
     qb.push_bind(limit as i64);
     qb.push(" OFFSET ");
     qb.push_bind(offset as i64);
@@ -514,9 +497,7 @@ pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<De
     let rows = sqlx::query(
         "SELECT p.id, p.created_at, p.deleted_at,
                 LEFT(p.body, 80) AS preview,
-                (SELECT pm.url FROM post_media pm
-                 WHERE pm.post_id = p.id
-                 ORDER BY pm.\"order\" LIMIT 1) AS first_image
+                p.image_url AS first_image
          FROM posts p
          WHERE p.user_id = $1
            AND p.deleted_at IS NOT NULL
@@ -595,24 +576,21 @@ mod tests {
     #[sqlx::test]
     async fn insert_post_stores_body_and_location(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "hello world", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.body, "hello world");
         assert!((post.lat - LAT).abs() < 1e-6);
         assert!((post.lng - LNG).abs() < 1e-6);
-        assert!(post.media_urls.is_empty());
+        assert!(post.image_url.is_none());
     }
 
     #[sqlx::test]
-    async fn insert_post_stores_media_in_order(pool: PgPool) {
+    async fn insert_post_stores_image_url(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let urls = vec![
-            "https://cdn.example.com/a.jpg".to_string(),
-            "https://cdn.example.com/b.jpg".to_string(),
-        ];
-        let post_id = insert_post(&pool, user_id, "with media", LAT, LNG, &urls).await.unwrap();
+        let url = "https://cdn.example.com/a.jpg";
+        let post_id = insert_post(&pool, user_id, "with image", LAT, LNG, Some(url), PostType::Camera).await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
-        assert_eq!(post.media_urls, urls);
+        assert_eq!(post.image_url.as_deref(), Some(url));
     }
 
     #[sqlx::test]
@@ -626,8 +604,8 @@ mod tests {
     #[sqlx::test]
     async fn get_map_posts_returns_one_per_cell(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        insert_post(&pool, user_id, "post a", LAT, LNG, &[]).await.unwrap();
-        insert_post(&pool, user_id, "post b", LAT, LNG, &[]).await.unwrap();
+        insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly).await.unwrap();
+        insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
         let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score)
@@ -641,8 +619,8 @@ mod tests {
     #[sqlx::test]
     async fn get_map_posts_excludes_deleted(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, &[]).await.unwrap();
-        insert_post(&pool, user_id, "post b", LAT, LNG, &[]).await.unwrap();
+        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly).await.unwrap();
+        insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, id_a, user_id).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
@@ -657,7 +635,7 @@ mod tests {
     #[sqlx::test]
     async fn get_feed_posts_returns_full_posts(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        insert_post(&pool, user_id, "hello world", LAT, LNG, &[]).await.unwrap();
+        insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
         let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0, user_id)
@@ -670,8 +648,8 @@ mod tests {
     #[sqlx::test]
     async fn get_feed_posts_ordered_by_score(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, &[]).await.unwrap();
-        let id_b = insert_post(&pool, user_id, "post b", LAT, LNG, &[]).await.unwrap();
+        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly).await.unwrap();
+        let id_b = insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         apply_vote(&pool, id_b, user_id, "up").await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
@@ -760,7 +738,7 @@ mod tests {
     async fn get_feed_posts_pagination(pool: PgPool) {
         let user_id = seed_user(&pool).await;
         for i in 0..5 {
-            insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, &[]).await.unwrap();
+            insert_post(&pool, user_id,&format!("post {i}"), LAT, LNG, None, PostType::TextOnly).await.unwrap();
         }
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
         let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 0, user_id)
@@ -776,7 +754,7 @@ mod tests {
     #[sqlx::test]
     async fn apply_vote_updates_counts(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "vote me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "vote me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 1);
@@ -786,7 +764,7 @@ mod tests {
     #[sqlx::test]
     async fn apply_vote_changing_direction_recalculates(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "flip me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "flip me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
         apply_vote(&pool, post_id, user_id, "down").await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
@@ -797,7 +775,7 @@ mod tests {
     #[sqlx::test]
     async fn remove_vote_decrements_count(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "unvote me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "unvote me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         apply_vote(&pool, post_id, user_id, "up").await.unwrap();
         remove_vote(&pool, post_id, user_id).await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
@@ -807,7 +785,7 @@ mod tests {
     #[sqlx::test]
     async fn remove_vote_is_idempotent(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "no vote", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "no vote", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         remove_vote(&pool, post_id, user_id).await.unwrap();
         let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
         assert_eq!(post.upvotes, 0);
@@ -818,7 +796,7 @@ mod tests {
     #[sqlx::test]
     async fn soft_delete_hides_post(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         let err = get_post_by_id(&pool, post_id, user_id).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
@@ -827,7 +805,7 @@ mod tests {
     #[sqlx::test]
     async fn soft_delete_is_idempotent(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap(); // should not error
     }
@@ -836,7 +814,7 @@ mod tests {
     async fn soft_delete_wrong_user_returns_forbidden(pool: PgPool) {
         let user_a = seed_user_named(&pool, "alice").await;
         let user_b = seed_user_named(&pool, "bob").await;
-        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         let err = soft_delete_post(&pool, post_id, user_b).await.unwrap_err();
         assert!(matches!(err, AppError::Forbidden));
     }
@@ -851,7 +829,7 @@ mod tests {
     #[sqlx::test]
     async fn restore_makes_post_accessible(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "restore me", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "restore me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         restore_post(&pool, post_id, user_id).await.unwrap();
         get_post_by_id(&pool, post_id, user_id).await.unwrap();
@@ -861,7 +839,7 @@ mod tests {
     async fn restore_wrong_user_returns_forbidden(pool: PgPool) {
         let user_a = seed_user_named(&pool, "alice").await;
         let user_b = seed_user_named(&pool, "bob").await;
-        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_a).await.unwrap();
         let err = restore_post(&pool, post_id, user_b).await.unwrap_err();
         assert!(matches!(err, AppError::Forbidden));
@@ -870,7 +848,7 @@ mod tests {
     #[sqlx::test]
     async fn hard_delete_removes_post(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "gone", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "gone", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         hard_delete_post(&pool, post_id, user_id).await.unwrap();
         let err = soft_delete_post(&pool, post_id, user_id).await.unwrap_err();
@@ -880,7 +858,7 @@ mod tests {
     #[sqlx::test]
     async fn hard_delete_requires_soft_delete_first(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "active", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "active", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         let err = hard_delete_post(&pool, post_id, user_id).await.unwrap_err();
         assert!(matches!(err, AppError::Forbidden));
     }
@@ -890,8 +868,8 @@ mod tests {
     #[sqlx::test]
     async fn get_my_posts_returns_active_posts(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        insert_post(&pool, user_id, "post a", LAT, LNG, &[]).await.unwrap();
-        insert_post(&pool, user_id, "post b", LAT, LNG, &[]).await.unwrap();
+        insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly).await.unwrap();
+        insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         let posts = get_my_posts(&pool, user_id, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 2);
     }
@@ -899,8 +877,8 @@ mod tests {
     #[sqlx::test]
     async fn get_my_posts_excludes_deleted(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, &[]).await.unwrap();
-        insert_post(&pool, user_id, "post b", LAT, LNG, &[]).await.unwrap();
+        let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly).await.unwrap();
+        insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, id_a, user_id).await.unwrap();
         let posts = get_my_posts(&pool, user_id, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 1);
@@ -909,7 +887,7 @@ mod tests {
     #[sqlx::test]
     async fn get_my_deleted_posts_returns_deleted(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        let post_id = insert_post(&pool, user_id, "deleted", LAT, LNG, &[]).await.unwrap();
+        let post_id = insert_post(&pool, user_id, "deleted", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
         let deleted = get_my_deleted_posts(&pool, user_id).await.unwrap();
         assert_eq!(deleted.len(), 1);
@@ -921,7 +899,7 @@ mod tests {
     #[sqlx::test]
     async fn get_discovery_clusters_live_query(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        insert_post(&pool, user_id, "discoverable", LAT, LNG, &[]).await.unwrap();
+        insert_post(&pool, user_id, "discoverable", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         let clusters = get_discovery_clusters(&pool, LAT, LNG, &no_filter()).await.unwrap();
         assert!(!clusters.is_empty());
         assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);

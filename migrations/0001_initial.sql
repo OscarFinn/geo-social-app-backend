@@ -1,5 +1,7 @@
 CREATE EXTENSION IF NOT EXISTS postgis;
 
+CREATE TYPE post_type AS ENUM ('camera', 'album', 'text_only');
+
 -- Users
 CREATE TABLE users (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -28,6 +30,8 @@ CREATE TABLE posts (
     h3_r12     text NOT NULL,
     h3_r13     text NOT NULL,
     h3_r14     text NOT NULL,
+    image_url   text NULL,
+    post_type   post_type NOT NULL DEFAULT 'text_only',
     upvotes    integer NOT NULL DEFAULT 0,
     downvotes  integer NOT NULL DEFAULT 0,
     created_at  timestamptz NOT NULL DEFAULT now(),
@@ -45,14 +49,6 @@ CREATE INDEX idx_posts_created_at ON posts(created_at DESC);
 CREATE INDEX idx_posts_deleted_at  ON posts(deleted_at)  WHERE deleted_at IS NOT NULL;
 CREATE INDEX idx_posts_activity_at ON posts(activity_at DESC);
 CREATE INDEX idx_posts_location  ON posts USING GIST(location);
-
--- Post media (ordered, multiple images per post)
-CREATE TABLE post_media (
-    id      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-    url     text NOT NULL,
-    "order" integer NOT NULL
-);
 
 -- Comments (flat, no threading)
 CREATE TABLE comments (

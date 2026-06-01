@@ -1,5 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
+    http::StatusCode,
     routing::{delete, get, post},
     Json, Router,
 };
@@ -16,8 +17,9 @@ use super::{
         hard_delete_post, insert_post, remove_vote, restore_post, soft_delete_post, READABLE_RADIUS_M,
     },
     models::{
-        CreatePostRequest, DiscoveryQuery, FeedChangedQuery, FeedQuery, GetPostQuery, MapQuery,
-        MyPostsQuery, PostFilter, StatsQuery, VoteRequest,
+        CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, FeedChangedQuery,
+        FeedChangedResult, FeedQuery, GetPostQuery, IdResponse, MapPost, MapQuery, MyPostsQuery,
+        Post, PostFilter, PostStats, StatsQuery, VoteRequest,
     },
 };
 
@@ -83,25 +85,32 @@ async fn create_post(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<CreatePostRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<IdResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
+    if body.body.is_empty() {
+        return Err(AppError::BadRequest("body cannot be empty".into()));
+    }
+    if body.body.len() > 1000 {
+        return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+    }
     let post_id = insert_post(
         &state.pool,
         auth.user_id,
         &body.body,
         body.lat,
         body.lng,
-        &body.media_urls,
+        body.image_url.as_deref(),
+        body.post_type,
     )
     .await?;
-    Ok(Json(serde_json::json!({ "id": post_id })))
+    Ok(Json(IdResponse { id: post_id }))
 }
 
 async fn map_posts(
     State(state): State<AppState>,
     _auth: AuthUser,
     Query(params): Query<MapQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<MapPost>>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let cells: Vec<String> = params.cells
         .split(',')
@@ -118,14 +127,14 @@ async fn map_posts(
         params.sort,
     )
     .await?;
-    Ok(Json(serde_json::json!(posts)))
+    Ok(Json(posts))
 }
 
 async fn feed(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<FeedQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<Post>>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let posts = get_feed_posts(
@@ -141,38 +150,38 @@ async fn feed(
         auth.user_id,
     )
     .await?;
-    Ok(Json(serde_json::json!(posts)))
+    Ok(Json(posts))
 }
 
 async fn discovery(
     State(state): State<AppState>,
     _auth: AuthUser,
     Query(params): Query<DiscoveryQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<DiscoveryCluster>>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter).await?;
-    Ok(Json(serde_json::json!(clusters)))
+    Ok(Json(clusters))
 }
 
 async fn stats(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<StatsQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<PostStats>>, AppError> {
     let ids: Vec<uuid::Uuid> = params.ids
         .split(',')
         .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
         .collect::<Result<_, _>>()?;
     let result = get_post_stats(&state.pool, &ids, auth.user_id).await?;
-    Ok(Json(serde_json::json!(result)))
+    Ok(Json(result))
 }
 
 async fn feed_changed(
     State(state): State<AppState>,
     _auth: AuthUser,
     Query(params): Query<FeedChangedQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<FeedChangedResult>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let result = get_feed_changed(
         &state.pool,
@@ -182,7 +191,7 @@ async fn feed_changed(
         params.lng,
         params.since,
     ).await?;
-    Ok(Json(serde_json::json!(result)))
+    Ok(Json(result))
 }
 
 async fn get_post(
@@ -190,7 +199,7 @@ async fn get_post(
     auth: AuthUser,
     Path(id): Path<Uuid>,
     Query(params): Query<GetPostQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Post>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let post = get_post_by_id(&state.pool, id, auth.user_id).await?;
     // Post authors can read their own post from anywhere.
@@ -199,34 +208,34 @@ async fn get_post(
             return Err(AppError::Forbidden);
         }
     }
-    Ok(Json(serde_json::json!(post)))
+    Ok(Json(post))
 }
 
 async fn delete_post(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     soft_delete_post(&state.pool, id, auth.user_id).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restore_post_handler(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     restore_post(&state.pool, id, auth.user_id).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn permanent_delete_post(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     hard_delete_post(&state.pool, id, auth.user_id).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn vote(
@@ -234,33 +243,33 @@ async fn vote(
     auth: AuthUser,
     Path(id): Path<Uuid>,
     Json(body): Json<VoteRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     apply_vote(&state.pool, id, auth.user_id, body.direction.as_str()).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn unvote(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<StatusCode, AppError> {
     remove_vote(&state.pool, id, auth.user_id).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn my_posts(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<MyPostsQuery>,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<Post>>, AppError> {
     let posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
-    Ok(Json(serde_json::json!(posts)))
+    Ok(Json(posts))
 }
 
 async fn my_deleted_posts(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<Json<Vec<DeletedPostSummary>>, AppError> {
     let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
-    Ok(Json(serde_json::json!(posts)))
+    Ok(Json(posts))
 }
