@@ -10,6 +10,8 @@
 # SQLx offline query cache
 .sqlx
 
-# Project context
+# Internal docs — thoughts, planning, API notes, talking points (not public)
+/docs/
+
+# Project context (stays at repo root, not public)
 CLAUDE.md
-BACKEND_API.md
