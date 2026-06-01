@@ -32,7 +32,10 @@ impl IntoResponse for AppError {
             AppError::NotFound => StatusCode::NOT_FOUND,
             AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::Internal(ref err) => {
+                tracing::error!("{:?}", err);
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
         };
 
         let body = json!({ "error": self.to_string() });
