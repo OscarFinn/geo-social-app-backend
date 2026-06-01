@@ -107,26 +107,6 @@ Bearer-JWT authenticated JSON API. Briefly:
 - **Comments** — list / create / delete (flat, no threading)
 - **Me** — own posts, own soft-deleted posts
 
-## Engineering notes / design decisions
-
-The parts of this project with real tradeoffs, for the curious:
-
-- **Privacy-preserving discovery.** The discovery zone deliberately destroys location precision —
-  it aggregates posts into spatial cells and returns only counts, so presence is visible but
-  position is not.
-- **Two-stage spatial reads.** Coarse H3 cell membership narrows candidates before an exact
-  `ST_DWithin` refine, rather than running an expensive distance check over the whole table.
-- **Spatial-clustering strategy is an explicit, revisited decision.** H3 vs PostGIS density/grid
-  clustering vs geohash vs map-tile binning vs client-side — evaluated against *different*
-  constraints for the near map (UX) and the far discovery view (privacy).
-- **Incremental feed sync.** Clients detect new/changed content without re-fetching the feed,
-  using a **server-issued** cursor (no dependence on the client's clock) and separating "new
-  posts" from "engagement changed" to avoid redundant fetches.
-- **Image metadata as an attack surface.** Photos embed GPS in EXIF; the media pipeline treats
-  stripping it as a requirement, since leaking it would defeat the geofence.
-- **Immutability with a safety net.** Posts are immutable once created; deletion is soft (30-day
-  restore window) before becoming permanent.
-
 ## Repository layout
 
 ```
