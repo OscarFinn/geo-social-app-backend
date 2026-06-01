@@ -71,3 +71,6 @@ CREATE TABLE votes (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, post_id)
 );
+
+CREATE INDEX idx_comments_post_id ON comments(post_id);
+CREATE INDEX idx_votes_post_id    ON votes(post_id);
