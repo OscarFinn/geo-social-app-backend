@@ -2,7 +2,7 @@ use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
 use crate::error::AppError;
-use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, MapPost, Post, PostFilter, PostStats, PostType, SortOrder};
+use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, FeedCursor, MapPost, Post, PostFilter, PostStats, PostType, SortOrder};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
@@ -171,13 +171,13 @@ pub async fn get_feed_posts(
     filter: &PostFilter,
     sort: SortOrder,
     limit: u32,
-    offset: u32,
+    cursor: Option<&FeedCursor>,
     caller_id: Uuid,
 ) -> Result<Vec<Post>, AppError> {
     let col = resolution_to_column(resolution)?;
     let order_expr = match sort {
-        SortOrder::Score => "p.upvotes - p.downvotes DESC",
-        SortOrder::New => "p.created_at DESC",
+        SortOrder::Score => "p.upvotes - p.downvotes DESC, p.created_at DESC, p.id DESC",
+        SortOrder::New => "p.created_at DESC, p.id DESC",
     };
 
     let mut qb = QueryBuilder::new("");
@@ -187,10 +187,31 @@ pub async fn get_feed_posts(
     qb.push(" AND p.deleted_at IS NULL");
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
+
+    if let Some(c) = cursor {
+        match sort {
+            SortOrder::Score => {
+                let score = c.score.unwrap_or(0);
+                qb.push(" AND (p.upvotes - p.downvotes, p.created_at, p.id) < (");
+                qb.push_bind(score);
+                qb.push(", ");
+                qb.push_bind(c.created_at);
+                qb.push(", ");
+                qb.push_bind(c.id);
+                qb.push(")");
+            }
+            SortOrder::New => {
+                qb.push(" AND (p.created_at, p.id) < (");
+                qb.push_bind(c.created_at);
+                qb.push(", ");
+                qb.push_bind(c.id);
+                qb.push(")");
+            }
+        }
+    }
+
     qb.push(format!(" ORDER BY {order_expr} LIMIT "));
     qb.push_bind(limit as i64);
-    qb.push(" OFFSET ");
-    qb.push_bind(offset as i64);
 
     Ok(qb.build_query_as().fetch_all(pool).await?)
 }
@@ -589,7 +610,7 @@ mod tests {
         insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id)
             .await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -604,7 +625,7 @@ mod tests {
         apply_vote(&pool, id_b, user_id, "up").await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, 0, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_b);
@@ -618,7 +639,7 @@ mod tests {
         let id_new = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-01T12:00:00Z")).await;
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, 0, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, None, user_id)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_new);
@@ -635,7 +656,7 @@ mod tests {
         let posts = get_feed_posts(
             &pool, 14, &cell, LAT, LNG,
             &PostFilter { from: None, to: None, months: Some(vec![6]) },
-            SortOrder::Score, 50, 0, user_id,
+            SortOrder::Score, 50, None, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -656,7 +677,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: None,
             },
-            SortOrder::Score, 50, 0, user_id,
+            SortOrder::Score, 50, None, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -678,7 +699,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: Some(vec![6]),
             },
-            SortOrder::Score, 50, 0, user_id,
+            SortOrder::Score, 50, None, user_id,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -692,12 +713,24 @@ mod tests {
             insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, None, PostType::TextOnly).await.unwrap();
         }
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 0, user_id)
-            .await.unwrap();
-        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 3, user_id)
+        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, None, user_id)
             .await.unwrap();
         assert_eq!(page1.len(), 3);
+
+        let last = page1.last().unwrap();
+        let cursor = FeedCursor {
+            sort: SortOrder::Score,
+            score: Some(last.upvotes - last.downvotes),
+            created_at: last.created_at,
+            id: last.id,
+        };
+        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, Some(&cursor), user_id)
+            .await.unwrap();
         assert_eq!(page2.len(), 2);
+
+        let all_ids: Vec<_> = page1.iter().chain(page2.iter()).map(|p| p.id).collect();
+        let unique: std::collections::HashSet<_> = all_ids.iter().collect();
+        assert_eq!(unique.len(), 5);
     }
 
     // ── votes ─────────────────────────────────────────────────────────────────

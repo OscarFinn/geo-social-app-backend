@@ -10,6 +10,7 @@ use crate::{
     error::AppError,
     state::AppState,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::{
     db::{
         apply_vote, get_discovery_clusters, get_feed_changed, get_feed_posts,
@@ -18,10 +19,22 @@ use super::{
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, FeedChangedQuery,
-        FeedChangedResult, FeedQuery, GetPostQuery, IdResponse, MapPost, MapQuery, MyPostsQuery,
-        Post, PostFilter, PostStats, StatsQuery, VoteRequest,
+        FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery, IdResponse, MapPost,
+        MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder, StatsQuery, VoteRequest,
     },
 };
+
+fn encode_cursor(cursor: &FeedCursor) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).unwrap())
+}
+
+fn decode_cursor(s: &str) -> Result<FeedCursor, AppError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(s)
+        .map_err(|_| AppError::BadRequest("invalid cursor".into()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| AppError::BadRequest("invalid cursor".into()))
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -134,9 +147,19 @@ async fn feed(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<FeedQuery>,
-) -> Result<Json<Vec<Post>>, AppError> {
+) -> Result<Json<FeedResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
+
+    let cursor = params.cursor.as_deref().map(decode_cursor).transpose()?;
+
+    if let Some(ref c) = cursor {
+        if c.sort != params.sort {
+            return Err(AppError::BadRequest("cursor sort order does not match request".into()));
+        }
+    }
+
+    let limit = params.limit;
     let posts = get_feed_posts(
         &state.pool,
         params.resolution,
@@ -145,12 +168,29 @@ async fn feed(
         params.lng,
         &filter,
         params.sort,
-        params.limit,
-        params.offset,
+        limit,
+        cursor.as_ref(),
         auth.user_id,
     )
     .await?;
-    Ok(Json(posts))
+
+    let next_cursor = if posts.len() == limit as usize {
+        let last = posts.last().unwrap();
+        let score = match params.sort {
+            SortOrder::Score => Some(last.upvotes - last.downvotes),
+            SortOrder::New => None,
+        };
+        Some(encode_cursor(&FeedCursor {
+            sort: params.sort,
+            score,
+            created_at: last.created_at,
+            id: last.id,
+        }))
+    } else {
+        None
+    };
+
+    Ok(Json(FeedResponse { posts, next_cursor }))
 }
 
 async fn discovery(

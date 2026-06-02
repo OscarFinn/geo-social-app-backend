@@ -78,9 +78,26 @@ pub struct DeletedPostSummary {
     pub deleted_at: DateTime<Utc>,
 }
 
+/// Paginated feed response.
+#[derive(Serialize)]
+pub struct FeedResponse {
+    pub posts: Vec<Post>,
+    pub next_cursor: Option<String>,
+}
+
+/// Opaque cursor encoding the position of the last seen post in the feed.
+/// Serialised to base64 JSON — clients treat it as a black box.
+#[derive(Serialize, Deserialize)]
+pub struct FeedCursor {
+    pub sort: SortOrder,
+    pub score: Option<i32>,
+    pub created_at: DateTime<Utc>,
+    pub id: Uuid,
+}
+
 // ── Filtering and sorting ─────────────────────────────────────────────────────
 
-#[derive(Deserialize, Default, Clone, Copy)]
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     #[default]
@@ -160,8 +177,7 @@ pub struct FeedQuery {
     pub sort: SortOrder,
     #[serde(default = "default_limit")]
     pub limit: u32,
-    #[serde(default = "default_offset")]
-    pub offset: u32,
+    pub cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
