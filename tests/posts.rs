@@ -32,7 +32,7 @@ async fn create_post_requires_auth(pool: PgPool) {
     let resp = app
         .oneshot(authed_post(
             "/posts",
-            json!({ "body": "hi", "lat": LONDON_LAT, "lng": LONDON_LNG, "media_urls": [] }),
+            json!({ "body": "hi", "lat": LONDON_LAT, "lng": LONDON_LNG, "post_type": "text_only" }),
             "bad-token",
         ))
         .await
@@ -47,7 +47,7 @@ async fn create_post_invalid_lat_returns_400(pool: PgPool) {
     let resp = app
         .oneshot(authed_post(
             "/posts",
-            json!({ "body": "hi", "lat": 999.0, "lng": LONDON_LNG, "media_urls": [] }),
+            json!({ "body": "hi", "lat": 999.0, "lng": LONDON_LNG, "post_type": "text_only" }),
             &token,
         ))
         .await
@@ -62,7 +62,7 @@ async fn create_post_invalid_lng_returns_400(pool: PgPool) {
     let resp = app
         .oneshot(authed_post(
             "/posts",
-            json!({ "body": "hi", "lat": LONDON_LAT, "lng": 999.0, "media_urls": [] }),
+            json!({ "body": "hi", "lat": LONDON_LAT, "lng": 999.0, "post_type": "text_only" }),
             &token,
         ))
         .await
@@ -77,7 +77,7 @@ async fn create_post_returns_id(pool: PgPool) {
     let resp = app
         .oneshot(authed_post(
             "/posts",
-            json!({ "body": "hello world", "lat": LONDON_LAT, "lng": LONDON_LNG, "media_urls": [] }),
+            json!({ "body": "hello world", "lat": LONDON_LAT, "lng": LONDON_LNG, "post_type": "text_only" }),
             &token,
         ))
         .await
@@ -108,7 +108,7 @@ async fn get_post_returns_correct_data(pool: PgPool) {
         .clone()
         .oneshot(authed_post(
             "/posts",
-            json!({ "body": "hello world", "lat": LONDON_LAT, "lng": LONDON_LNG, "media_urls": [] }),
+            json!({ "body": "hello world", "lat": LONDON_LAT, "lng": LONDON_LNG, "post_type": "text_only" }),
             &token,
         ))
         .await
@@ -312,7 +312,8 @@ async fn feed_returns_full_posts(pool: PgPool) {
                 "body": "full content post",
                 "lat": LONDON_LAT,
                 "lng": LONDON_LNG,
-                "media_urls": ["https://cdn.example.com/img.jpg"],
+                "post_type": "camera",
+                "image_url": "https://cdn.example.com/img.jpg",
             }),
             &token,
         ))
@@ -327,11 +328,11 @@ async fn feed_returns_full_posts(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let posts = response_json(resp).await;
-    let post = &posts.as_array().unwrap()[0];
+    let body = response_json(resp).await;
+    let post = &body["posts"].as_array().unwrap()[0];
     assert_eq!(post["body"], "full content post");
     assert_eq!(post["username"], "alice");
-    assert_eq!(post["media_urls"].as_array().unwrap().len(), 1);
+    assert!(post["image_url"].is_string());
 }
 
 #[sqlx::test]
@@ -349,7 +350,7 @@ async fn feed_works_at_any_resolution(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 1);
+    assert_eq!(response_json(resp).await["posts"].as_array().unwrap().len(), 1);
 }
 
 #[sqlx::test]
@@ -363,19 +364,20 @@ async fn feed_pagination(pool: PgPool) {
     let base = format!("/posts/feed?resolution=14&cell={cell}&lat={LONDON_LAT}&lng={LONDON_LNG}");
     let page1 = response_json(
         app.clone()
-            .oneshot(authed_get(&format!("{base}&limit=2&offset=0"), &token))
+            .oneshot(authed_get(&format!("{base}&limit=2"), &token))
             .await
             .unwrap(),
     )
     .await;
+    assert_eq!(page1["posts"].as_array().unwrap().len(), 2);
+    let cursor = page1["next_cursor"].as_str().unwrap();
     let page2 = response_json(
-        app.oneshot(authed_get(&format!("{base}&limit=2&offset=2"), &token))
+        app.oneshot(authed_get(&format!("{base}&limit=2&cursor={cursor}"), &token))
             .await
             .unwrap(),
     )
     .await;
-    assert_eq!(page1.as_array().unwrap().len(), 2);
-    assert_eq!(page2.as_array().unwrap().len(), 1);
+    assert_eq!(page2["posts"].as_array().unwrap().len(), 1);
 }
 
 #[sqlx::test]
@@ -394,8 +396,8 @@ async fn feed_sort_new_returns_newest_first(pool: PgPool) {
         ))
         .await
         .unwrap();
-    let posts = response_json(resp).await;
-    let posts = posts.as_array().unwrap();
+    let body = response_json(resp).await;
+    let posts = body["posts"].as_array().unwrap();
     assert_eq!(posts[0]["id"], id_second);
     assert_eq!(posts[1]["id"], id_first);
 }
@@ -432,7 +434,7 @@ async fn feed_out_of_range_returns_empty(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 0);
+    assert_eq!(response_json(resp).await["posts"].as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test]
@@ -453,7 +455,7 @@ async fn feed_excludes_deleted_posts(pool: PgPool) {
         ))
         .await
         .unwrap();
-    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 1);
+    assert_eq!(response_json(resp).await["posts"].as_array().unwrap().len(), 1);
 }
 
 // ── Votes ─────────────────────────────────────────────────────────────────────
@@ -541,7 +543,7 @@ async fn unvote_removes_vote_and_updates_counts(pool: PgPool) {
         .oneshot(authed_delete(&format!("/posts/{post_id}/vote"), &token))
         .await
         .unwrap();
-    assert_eq!(unvote.status(), StatusCode::OK);
+    assert_eq!(unvote.status(), StatusCode::NO_CONTENT);
     let resp = app
         .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &token))
         .await
@@ -560,7 +562,7 @@ async fn unvote_is_idempotent(pool: PgPool) {
         .oneshot(authed_delete(&format!("/posts/{post_id}/vote"), &token))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
 // ── Discovery ─────────────────────────────────────────────────────────────────
@@ -631,7 +633,7 @@ async fn soft_delete_hides_post_from_all_reads(pool: PgPool) {
         .oneshot(authed_delete(&format!("/posts/{post_id}"), &token))
         .await
         .unwrap();
-    assert_eq!(del.status(), StatusCode::OK);
+    assert_eq!(del.status(), StatusCode::NO_CONTENT);
 
     // Not visible via GET /posts/{id}
     let get_resp = app
@@ -655,7 +657,7 @@ async fn soft_delete_hides_post_from_all_reads(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        response_json(feed_resp).await.as_array().unwrap().len(),
+        response_json(feed_resp).await["posts"].as_array().unwrap().len(),
         0
     );
 
@@ -714,7 +716,7 @@ async fn soft_delete_is_idempotent(pool: PgPool) {
         .oneshot(authed_delete(&format!("/posts/{post_id}"), &token))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
 // ── Restore ───────────────────────────────────────────────────────────────────
@@ -737,7 +739,7 @@ async fn restore_post_makes_accessible_again(pool: PgPool) {
         ))
         .await
         .unwrap();
-    assert_eq!(restore.status(), StatusCode::OK);
+    assert_eq!(restore.status(), StatusCode::NO_CONTENT);
     let resp = app
         .oneshot(authed_get(
             &format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}"),
@@ -805,7 +807,7 @@ async fn permanent_delete_removes_post(pool: PgPool) {
         .oneshot(authed_delete(&format!("/posts/{post_id}/permanent"), &token))
         .await
         .unwrap();
-    assert_eq!(perm.status(), StatusCode::OK);
+    assert_eq!(perm.status(), StatusCode::NO_CONTENT);
     // Post completely gone — even from me/posts/deleted.
     let del_resp = app
         .oneshot(authed_get("/me/posts/deleted", &token))
@@ -867,7 +869,7 @@ async fn me_posts_returns_full_posts(pool: PgPool) {
                 "body": "my post",
                 "lat": LONDON_LAT,
                 "lng": LONDON_LNG,
-                "media_urls": [],
+                "post_type": "text_only",
             }),
             &token,
         ))

@@ -84,7 +84,7 @@ pub async fn create_post(app: &Router, token: &str, lat: f64, lng: f64) -> Strin
             "body": "a test post",
             "lat": lat,
             "lng": lng,
-            "media_urls": [],
+            "post_type": "text_only",
         }), token))
         .await
         .unwrap();

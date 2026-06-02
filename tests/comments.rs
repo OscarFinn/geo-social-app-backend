@@ -162,7 +162,7 @@ async fn comment_author_can_delete_own_comment(pool: PgPool) {
         .oneshot(authed_delete(&format!("/comments/{comment_id}"), &token))
         .await
         .unwrap();
-    assert_eq!(del.status(), StatusCode::OK);
+    assert_eq!(del.status(), StatusCode::NO_CONTENT);
     // Comment should no longer appear in the list.
     let resp = app
         .oneshot(authed_get(&format!("/posts/{post_id}/comments"), &token))
@@ -184,7 +184,7 @@ async fn post_author_can_delete_any_comment(pool: PgPool) {
         .oneshot(authed_delete(&format!("/comments/{comment_id}"), &alice))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test]
