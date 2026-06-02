@@ -22,7 +22,7 @@ pub enum PostType {
 }
 
 /// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Post {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -40,9 +40,11 @@ pub struct Post {
 }
 
 /// Slim map tile — one per hex, returned by /posts/map.
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct MapPost {
     pub cell_id: String,
+    /// Not returned by the query — set by the caller after fetching.
+    #[sqlx(skip)]
     pub resolution: u8,
     pub post_count: i64,
     pub top_post_id: Uuid,
@@ -50,14 +52,14 @@ pub struct MapPost {
 }
 
 /// Aggregate cluster — returned by /posts/discovery.
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct DiscoveryCluster {
     pub cell_id: String,
     pub post_count: i64,
 }
 
 /// Engagement stats only — returned by /posts/stats for incremental refresh.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct PostStats {
     pub post_id: Uuid,
     pub upvotes: i32,
@@ -67,7 +69,7 @@ pub struct PostStats {
 }
 
 /// Slim deleted-post entry — returned by /me/posts/deleted.
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct DeletedPostSummary {
     pub id: Uuid,
     pub preview: String,

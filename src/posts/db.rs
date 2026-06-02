@@ -1,4 +1,3 @@
-// TODO: switch sqlx::query() to sqlx::query!() macros once offline mode is configured
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
@@ -83,24 +82,6 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     );
 }
 
-fn row_to_post(row: &sqlx::postgres::PgRow) -> Post {
-    Post {
-        id: row.get("id"),
-        user_id: row.get("user_id"),
-        username: row.get("username"),
-        body: row.get("body"),
-        lat: row.get("lat"),
-        lng: row.get("lng"),
-        image_url: row.get("image_url"),
-        post_type: row.get("post_type"),
-        upvotes: row.get("upvotes"),
-        downvotes: row.get("downvotes"),
-        created_at: row.get("created_at"),
-        user_vote: row.get("user_vote"),
-        comment_count: row.get("comment_count"),
-    }
-}
-
 // ── Insert ────────────────────────────────────────────────────────────────────
 
 pub async fn insert_post(
@@ -124,7 +105,7 @@ pub async fn insert_post(
     let wkt = format!("POINT({lng} {lat})");
 
     let post_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, media_source)
+        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type)
          VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id",
     )
@@ -172,15 +153,9 @@ pub async fn get_map_posts(
     push_filter_conditions(&mut qb, filter);
     qb.push(format!(" ORDER BY p.{col}, {order_expr}"));
 
-    let rows = qb.build().fetch_all(pool).await?;
-
-    Ok(rows.iter().map(|row| MapPost {
-        cell_id: row.get("cell_id"),
-        resolution,
-        post_count: row.get("post_count"),
-        top_post_id: row.get("top_post_id"),
-        top_post_image: row.get("top_post_image"),
-    }).collect())
+    let mut posts: Vec<MapPost> = qb.build_query_as().fetch_all(pool).await?;
+    for p in &mut posts { p.resolution = resolution; }
+    Ok(posts)
 }
 
 // ── Feed (list view) ──────────────────────────────────────────────────────────
@@ -217,8 +192,7 @@ pub async fn get_feed_posts(
     qb.push(" OFFSET ");
     qb.push_bind(offset as i64);
 
-    let rows = qb.build().fetch_all(pool).await?;
-    Ok(rows.iter().map(row_to_post).collect())
+    Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
 // ── Single post ───────────────────────────────────────────────────────────────
@@ -230,12 +204,10 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid) -> Re
     qb.push_bind(post_id);
     qb.push(" AND p.deleted_at IS NULL");
 
-    let row = qb.build().fetch_one(pool).await.map_err(|e| match e {
+    qb.build_query_as().fetch_one(pool).await.map_err(|e| match e {
         sqlx::Error::RowNotFound => AppError::NotFound,
         e => AppError::Internal(e.into()),
-    })?;
-
-    Ok(row_to_post(&row))
+    })
 }
 
 // ── Discovery ─────────────────────────────────────────────────────────────────
@@ -258,12 +230,7 @@ pub async fn get_discovery_clusters(
     push_filter_conditions(&mut qb, filter);
     qb.push(" GROUP BY p.h3_r9 ORDER BY post_count DESC");
 
-    let rows = qb.build().fetch_all(pool).await?;
-
-    Ok(rows.iter().map(|row| DiscoveryCluster {
-        cell_id: row.get("cell_id"),
-        post_count: row.get("post_count"),
-    }).collect())
+    Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
 // ── Votes ─────────────────────────────────────────────────────────────────────
@@ -358,14 +325,7 @@ pub async fn get_post_stats(
     qb.push_bind(post_ids);
     qb.push(") AND p.deleted_at IS NULL");
 
-    let rows = qb.build().fetch_all(pool).await?;
-    Ok(rows.iter().map(|row| PostStats {
-        post_id: row.get("post_id"),
-        upvotes: row.get("upvotes"),
-        downvotes: row.get("downvotes"),
-        user_vote: row.get("user_vote"),
-        comment_count: row.get("comment_count"),
-    }).collect())
+    Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
 // ── Feed changed ──────────────────────────────────────────────────────────────
@@ -405,8 +365,8 @@ pub async fn get_feed_changed(
     stats_qb.push_bind(since);
     push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
 
-    let stats_rows = stats_qb.build().fetch_all(pool).await?;
-    let stats_changed: Vec<Uuid> = stats_rows.iter().map(|r| r.get("id")).collect();
+    let stats_changed: Vec<Uuid> = stats_qb.build().fetch_all(pool).await?
+        .iter().map(|r| r.get("id")).collect();
 
     Ok(FeedChangedResult { added_count, stats_changed, next_since })
 }
@@ -489,15 +449,13 @@ pub async fn get_my_posts(
     qb.push(" OFFSET ");
     qb.push_bind(offset as i64);
 
-    let rows = qb.build().fetch_all(pool).await?;
-    Ok(rows.iter().map(row_to_post).collect())
+    Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {
-    let rows = sqlx::query(
-        "SELECT p.id, p.created_at, p.deleted_at,
-                LEFT(p.body, 80) AS preview,
-                p.image_url AS first_image
+    sqlx::query_as::<_, DeletedPostSummary>(
+        "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
+                p.created_at, p.deleted_at
          FROM posts p
          WHERE p.user_id = $1
            AND p.deleted_at IS NOT NULL
@@ -506,15 +464,8 @@ pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<De
     )
     .bind(user_id).bind(SOFT_DELETE_DAYS)
     .fetch_all(pool)
-    .await?;
-
-    Ok(rows.iter().map(|row| DeletedPostSummary {
-        id: row.get("id"),
-        preview: row.get("preview"),
-        first_image: row.get("first_image"),
-        created_at: row.get("created_at"),
-        deleted_at: row.get("deleted_at"),
-    }).collect())
+    .await
+    .map_err(Into::into)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -613,7 +564,7 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].post_count, 2);
-        assert!(results[0].top_post_image.is_none()); // text posts have no image
+        assert!(results[0].top_post_image.is_none());
     }
 
     #[sqlx::test]
@@ -715,9 +666,9 @@ mod tests {
     #[sqlx::test]
     async fn get_feed_posts_combined_filter(pool: PgPool) {
         let user_id = seed_user(&pool).await;
-        seed_post_at(&pool, user_id, LAT, LNG, ts("2023-06-15T12:00:00Z")).await; // outside range
+        seed_post_at(&pool, user_id, LAT, LNG, ts("2023-06-15T12:00:00Z")).await;
         let june_2024 = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
-        seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await; // wrong month
+        seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
         let posts = get_feed_posts(
@@ -738,7 +689,7 @@ mod tests {
     async fn get_feed_posts_pagination(pool: PgPool) {
         let user_id = seed_user(&pool).await;
         for i in 0..5 {
-            insert_post(&pool, user_id,&format!("post {i}"), LAT, LNG, None, PostType::TextOnly).await.unwrap();
+            insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, None, PostType::TextOnly).await.unwrap();
         }
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
         let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, 0, user_id)
@@ -807,7 +758,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly).await.unwrap();
         soft_delete_post(&pool, post_id, user_id).await.unwrap();
-        soft_delete_post(&pool, post_id, user_id).await.unwrap(); // should not error
+        soft_delete_post(&pool, post_id, user_id).await.unwrap();
     }
 
     #[sqlx::test]

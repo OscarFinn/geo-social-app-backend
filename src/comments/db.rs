@@ -1,4 +1,3 @@
-// TODO: switch sqlx::query() to sqlx::query!() macros once offline mode is configured
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 use crate::error::AppError;
@@ -12,7 +11,7 @@ pub async fn insert_comment(
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
 
-    let row = sqlx::query(
+    let comment_id: Uuid = sqlx::query_scalar(
         "INSERT INTO comments (post_id, user_id, body)
          VALUES ($1, $2, $3)
          RETURNING id",
@@ -35,32 +34,25 @@ pub async fn insert_comment(
         .await?;
 
     tx.commit().await?;
-    Ok(row.get("id"))
+    Ok(comment_id)
 }
 
 pub async fn get_comments_for_post(
     pool: &PgPool,
     post_id: Uuid,
 ) -> Result<Vec<Comment>, AppError> {
-    let rows = sqlx::query(
+    sqlx::query_as!(
+        Comment,
         "SELECT c.id, c.post_id, c.user_id, u.username, c.body, c.created_at
          FROM comments c
          JOIN users u ON u.id = c.user_id
          WHERE c.post_id = $1
          ORDER BY c.created_at ASC",
+        post_id,
     )
-    .bind(post_id)
     .fetch_all(pool)
-    .await?;
-
-    Ok(rows.iter().map(|row| Comment {
-        id: row.get("id"),
-        post_id: row.get("post_id"),
-        user_id: row.get("user_id"),
-        username: row.get("username"),
-        body: row.get("body"),
-        created_at: row.get("created_at"),
-    }).collect())
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn delete_comment(
@@ -69,7 +61,6 @@ pub async fn delete_comment(
     caller_id: Uuid,
 ) -> Result<(), AppError> {
     // Allow deletion if the caller authored the comment OR owns the post it belongs to.
-    // RETURNING post_id so we can update activity_at on the parent post.
     let mut tx = pool.begin().await?;
 
     let row = sqlx::query(
@@ -122,9 +113,9 @@ mod tests {
 
     async fn seed_post(pool: &PgPool, user_id: Uuid) -> Uuid {
         sqlx::query(
-            "INSERT INTO posts (user_id, body, location, h3_r11, h3_r12, h3_r13, h3_r14)
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
              VALUES ($1, 'test body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326),
-                     'cell11', 'cell12', 'cell13', 'cell14')
+                     'cell9', 'cell10', 'cell11', 'cell12', 'cell13', 'cell14')
              RETURNING id",
         )
         .bind(user_id)
