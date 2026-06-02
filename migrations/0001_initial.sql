@@ -1,6 +1,7 @@
 CREATE EXTENSION IF NOT EXISTS postgis;
 
 CREATE TYPE post_type AS ENUM ('camera', 'album', 'text_only');
+CREATE TYPE visibility AS ENUM ('public', 'friends', 'private');
 
 -- Users
 CREATE TABLE users (
@@ -8,6 +9,9 @@ CREATE TABLE users (
     username      text NOT NULL UNIQUE,
     email         text NOT NULL UNIQUE,
     password_hash text NOT NULL,
+    display_name  text NULL,
+    bio           text NULL,
+    avatar_url    text NULL,
     created_at    timestamptz NOT NULL DEFAULT now()
 );
 
@@ -32,9 +36,11 @@ CREATE TABLE posts (
     h3_r14     text NOT NULL,
     image_url   text NULL,
     post_type   post_type NOT NULL DEFAULT 'text_only',
+    visibility  visibility NOT NULL DEFAULT 'public',
     upvotes    integer NOT NULL DEFAULT 0,
     downvotes  integer NOT NULL DEFAULT 0,
-    created_at  timestamptz NOT NULL DEFAULT now(),
+    pinned_at    timestamptz NOT NULL DEFAULT now(),
+    published_at timestamptz NULL,
     deleted_at  timestamptz NULL,
     activity_at timestamptz NOT NULL DEFAULT now()
 );
@@ -45,7 +51,8 @@ CREATE INDEX idx_posts_h3_r11     ON posts(h3_r11);
 CREATE INDEX idx_posts_h3_r12     ON posts(h3_r12);
 CREATE INDEX idx_posts_h3_r13     ON posts(h3_r13);
 CREATE INDEX idx_posts_h3_r14     ON posts(h3_r14);
-CREATE INDEX idx_posts_created_at ON posts(created_at DESC);
+CREATE INDEX idx_posts_published_at ON posts(published_at DESC);
+CREATE INDEX idx_posts_pinned_at     ON posts(pinned_at DESC);
 CREATE INDEX idx_posts_deleted_at  ON posts(deleted_at)  WHERE deleted_at IS NOT NULL;
 CREATE INDEX idx_posts_activity_at ON posts(activity_at DESC);
 CREATE INDEX idx_posts_location  ON posts USING GIST(location);
@@ -70,3 +77,27 @@ CREATE TABLE votes (
 
 CREATE INDEX idx_comments_post_id ON comments(post_id);
 CREATE INDEX idx_votes_post_id    ON votes(post_id);
+
+-- Friend requests (pending; mutual friendship requires accept)
+CREATE TABLE friend_requests (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    requester_id uuid NOT NULL REFERENCES users(id),
+    addressee_id uuid NOT NULL REFERENCES users(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (requester_id, addressee_id),
+    CHECK (requester_id <> addressee_id)
+);
+CREATE INDEX idx_friend_requests_addressee ON friend_requests(addressee_id);
+
+-- Friendships (accepted). Stored as TWO directed rows per friendship (a→b and b→a)
+-- so "my friends" is a simple indexed lookup WHERE user_id = me. Always insert/delete
+-- both rows together in a transaction.
+CREATE TABLE friendships (
+    user_id    uuid NOT NULL REFERENCES users(id),
+    friend_id  uuid NOT NULL REFERENCES users(id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, friend_id),
+    CHECK (user_id <> friend_id)
+);
+-- PK(user_id, friend_id) already indexes user_id as the leading column → covers the
+-- discovery friend-overlay and visibility-filter subqueries (WHERE user_id = caller).
