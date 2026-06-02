@@ -114,6 +114,7 @@ async fn create_post(
         body.lng,
         body.image_url.as_deref(),
         body.post_type,
+        body.visibility,
     )
     .await?;
     Ok(Json(IdResponse { id: post_id }))
@@ -121,7 +122,7 @@ async fn create_post(
 
 async fn map_posts(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<MapQuery>,
 ) -> Result<Json<Vec<MapPost>>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -138,6 +139,7 @@ async fn map_posts(
         params.lng,
         &filter,
         params.sort,
+        auth.user_id,
     )
     .await?;
     Ok(Json(posts))
@@ -183,7 +185,8 @@ async fn feed(
         Some(encode_cursor(&FeedCursor {
             sort: params.sort,
             score,
-            created_at: last.created_at,
+            // feed rows are always published; None only possible for drafts which never appear here
+            published_at: last.published_at.expect("feed posts are published"),
             id: last.id,
         }))
     } else {
@@ -195,12 +198,12 @@ async fn feed(
 
 async fn discovery(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<DiscoveryQuery>,
 ) -> Result<Json<Vec<DiscoveryCluster>>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter).await?;
+    let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, auth.user_id).await?;
     Ok(Json(clusters))
 }
 
@@ -219,7 +222,7 @@ async fn stats(
 
 async fn feed_changed(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Query(params): Query<FeedChangedQuery>,
 ) -> Result<Json<FeedChangedResult>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -230,6 +233,7 @@ async fn feed_changed(
         params.lat,
         params.lng,
         params.since,
+        auth.user_id,
     ).await?;
     Ok(Json(result))
 }

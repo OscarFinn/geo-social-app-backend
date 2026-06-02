@@ -21,6 +21,17 @@ pub enum PostType {
     TextOnly,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, sqlx::Type)]
+#[sqlx(type_name = "visibility", rename_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    Public,
+    Friends,
+    Private,
+}
+
+fn default_public() -> Visibility { Visibility::Public }
+
 /// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Post {
@@ -32,9 +43,11 @@ pub struct Post {
     pub lng: f64,
     pub image_url: Option<String>,
     pub post_type: PostType,
+    pub visibility: Visibility,
     pub upvotes: i32,
     pub downvotes: i32,
-    pub created_at: DateTime<Utc>,
+    pub pinned_at: DateTime<Utc>,
+    pub published_at: Option<DateTime<Utc>>,
     pub user_vote: Option<String>,
     pub comment_count: i64,
 }
@@ -56,6 +69,7 @@ pub struct MapPost {
 pub struct DiscoveryCluster {
     pub cell_id: String,
     pub post_count: i64,
+    pub friend_count: i64,
 }
 
 /// Engagement stats only — returned by /posts/stats for incremental refresh.
@@ -74,7 +88,7 @@ pub struct DeletedPostSummary {
     pub id: Uuid,
     pub preview: String,
     pub first_image: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub pinned_at: DateTime<Utc>,
     pub deleted_at: DateTime<Utc>,
 }
 
@@ -91,7 +105,7 @@ pub struct FeedResponse {
 pub struct FeedCursor {
     pub sort: SortOrder,
     pub score: Option<i32>,
-    pub created_at: DateTime<Utc>,
+    pub published_at: DateTime<Utc>,
     pub id: Uuid,
 }
 
@@ -124,6 +138,8 @@ pub struct CreatePostRequest {
     pub lng: f64,
     pub image_url: Option<String>,
     pub post_type: PostType,
+    #[serde(default = "default_public")]
+    pub visibility: Visibility,
 }
 
 #[derive(Deserialize)]

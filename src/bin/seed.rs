@@ -139,8 +139,8 @@ async fn main() -> anyhow::Result<()> {
         let wkt = format!("POINT({lng} {lat})");
         let post_type = if image_url.is_some() { "camera" } else { "text_only" };
         let post_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type)
-             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9, $10, $11::post_type)
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type, visibility, published_at)
+             VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, $8, $9, $10, $11::post_type, 'public', now())
              RETURNING id",
         )
         .bind(user_id).bind(body).bind(&wkt)
