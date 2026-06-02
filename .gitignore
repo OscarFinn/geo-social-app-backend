@@ -16,5 +16,6 @@
 # Project context (stays at repo root, not public)
 CLAUDE.md
 
-# Benchmark analysis docs — local notes, not public
+# Benchmarks — results dir and local analysis docs
+benchmarks/results/
 benchmarks/*.md
