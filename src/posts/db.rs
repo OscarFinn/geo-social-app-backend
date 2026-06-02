@@ -253,21 +253,50 @@ pub async fn get_discovery_clusters(
 ) -> Result<Vec<DiscoveryCluster>, AppError> {
     let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
 
-    let mut qb = QueryBuilder::new(
-        "SELECT p.h3_r9 AS cell_id,
-                COUNT(*) AS post_count,
-                COUNT(*) FILTER (WHERE EXISTS (
-                    SELECT 1 FROM friendships f WHERE f.user_id = "
-    );
-    qb.push_bind(caller_id);
-    qb.push(" AND f.friend_id = p.user_id)) AS friend_count FROM posts p WHERE p.h3_r9 = ANY(");
-    qb.push_bind(cells.as_slice());
-    qb.push(")");
-    push_visibility_filter(&mut qb, caller_id);
-    push_filter_conditions(&mut qb, filter);
-    qb.push(" GROUP BY p.h3_r9 ORDER BY post_count DESC");
+    // post_count is the public "busy-ness" signal. Counting only public/active/published
+    // posts lets this match idx_posts_discovery_public for an index-only, no-sort scan.
+    let mut pub_qb = QueryBuilder::new("SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.h3_r9 = ANY(");
+    pub_qb.push_bind(cells.as_slice());
+    pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
+    push_filter_conditions(&mut pub_qb, filter);
+    pub_qb.push(" GROUP BY p.h3_r9");
+    let public: Vec<(String, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
 
-    Ok(qb.build_query_as().fetch_all(pool).await?)
+    // friend_count is the per-caller presence overlay: friends' posts (public or friends-tier,
+    // never private). Driven from the friend set via idx_posts_user_id and grouped by cell —
+    // deliberately NOT filtered by `h3_r9 = ANY(cells)` in SQL. Including the cell array here
+    // made the planner rebuild the ~817-cell bitmap once per friend (the discovery bottleneck:
+    // ~400ms). Instead we fetch all the friends' posts (a small set) and drop out-of-range cells
+    // in the merge below. Caveat: this scales with the friends' TOTAL post count, not the cell
+    // count — fine while mutual-friend graphs stay bounded; revisit (cell-restricted custom plan)
+    // if a power-user profile ever makes it hurt. A friend's public post counts in both numbers.
+    let mut fr_qb = QueryBuilder::new(
+        "SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = "
+    );
+    fr_qb.push_bind(caller_id);
+    fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
+    push_filter_conditions(&mut fr_qb, filter);
+    fr_qb.push(" GROUP BY p.h3_r9");
+    let friends: Vec<(String, i64)> = fr_qb.build_query_as().fetch_all(pool).await?;
+
+    // Merge on the union of cells: a cell shows if it has public activity or friend activity.
+    // The friend query returns all of the friends' cells, so restrict it to the discovery cells here.
+    let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
+    let mut by_cell: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+    for (cell, count) in public {
+        by_cell.entry(cell).or_insert((0, 0)).0 = count;
+    }
+    for (cell, count) in friends {
+        if cell_set.contains(cell.as_str()) {
+            by_cell.entry(cell).or_insert((0, 0)).1 = count;
+        }
+    }
+    let mut clusters: Vec<DiscoveryCluster> = by_cell
+        .into_iter()
+        .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster { cell_id, post_count, friend_count })
+        .collect();
+    clusters.sort_by(|a, b| b.post_count.cmp(&a.post_count));
+    Ok(clusters)
 }
 
 // ── Votes ─────────────────────────────────────────────────────────────────────
