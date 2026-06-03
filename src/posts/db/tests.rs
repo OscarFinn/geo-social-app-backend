@@ -1,0 +1,712 @@
+use super::*;
+use chrono::{DateTime, Utc};
+use h3o::{LatLng, Resolution};
+use sqlx::{PgPool, Row};
+use crate::error::AppError;
+use super::super::models::{EditPostRequest, FeedCursor, PostFilter, PostType, SortOrder, Visibility};
+
+async fn seed_user(pool: &PgPool) -> Uuid {
+    sqlx::query(
+        "INSERT INTO users (username, email, password_hash)
+         VALUES ('testuser', 'test@example.com', 'hash')
+         RETURNING id",
+    )
+    .fetch_one(pool).await.unwrap().get("id")
+}
+
+async fn seed_friendship(pool: &PgPool, user_a: Uuid, user_b: Uuid) {
+    sqlx::query("INSERT INTO friendships (user_id, friend_id) VALUES ($1, $2), ($2, $1)")
+        .bind(user_a).bind(user_b)
+        .execute(pool).await.unwrap();
+}
+
+async fn seed_user_named(pool: &PgPool, name: &str) -> Uuid {
+    sqlx::query(
+        "INSERT INTO users (username, email, password_hash)
+         VALUES ($1, $2, 'hash')
+         RETURNING id",
+    )
+    .bind(name)
+    .bind(format!("{name}@example.com"))
+    .fetch_one(pool).await.unwrap().get("id")
+}
+
+async fn seed_post_at(pool: &PgPool, user_id: Uuid, lat: f64, lng: f64, ts: DateTime<Utc>) -> Uuid {
+    let ll = LatLng::new(lat, lng).unwrap();
+    let h3_r9  = ll.to_cell(Resolution::Nine).to_string();
+    let h3_r10 = ll.to_cell(Resolution::Ten).to_string();
+    let h3_r11 = ll.to_cell(Resolution::Eleven).to_string();
+    let h3_r12 = ll.to_cell(Resolution::Twelve).to_string();
+    let h3_r13 = ll.to_cell(Resolution::Thirteen).to_string();
+    let h3_r14 = ll.to_cell(Resolution::Fourteen).to_string();
+    let wkt = format!("POINT({lng} {lat})");
+    sqlx::query(
+        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, pinned_at, published_at)
+         VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $5, $6, $7, $8, $9, $9)
+         RETURNING id",
+    )
+    .bind(user_id).bind(&wkt)
+    .bind(&h3_r9).bind(&h3_r10).bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
+    .bind(ts)
+    .fetch_one(pool).await.unwrap().get("id")
+}
+
+fn ts(s: &str) -> DateTime<Utc> { s.parse().unwrap() }
+
+const LAT: f64 = 51.5074;
+const LNG: f64 = -0.1278;
+fn no_filter() -> PostFilter { PostFilter { from: None, to: None, months: None } }
+
+// ── insert / get ──────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn insert_post_stores_body_and_location(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.body, "hello world");
+    assert!((post.lat - LAT).abs() < 1e-6);
+    assert!((post.lng - LNG).abs() < 1e-6);
+    assert!(post.image_url.is_none());
+}
+
+#[sqlx::test]
+async fn insert_post_stores_image_url(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let url = "https://cdn.example.com/a.jpg";
+    let post_id = insert_post(&pool, user_id, "with image", LAT, LNG, Some(url), PostType::Camera, Visibility::Public, true).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.image_url.as_deref(), Some(url));
+}
+
+#[sqlx::test]
+async fn get_post_by_id_not_found(pool: PgPool) {
+    let err = get_post_by_id(&pool, Uuid::new_v4(), Uuid::new_v4()).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+// ── map ───────────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_map_posts_returns_one_per_cell(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
+    let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
+        .await.unwrap();
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].post_count, 2);
+    assert!(results[0].top_post_image.is_none());
+}
+
+#[sqlx::test]
+async fn get_map_posts_excludes_deleted(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, id_a, user_id).await.unwrap();
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
+    let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
+        .await.unwrap();
+
+    assert_eq!(results[0].post_count, 1);
+}
+
+// ── feed ──────────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_feed_posts_returns_full_posts(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
+        .await.unwrap();
+
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body, "hello world");
+}
+
+#[sqlx::test]
+async fn get_feed_posts_ordered_by_score(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let id_b = insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, id_b, user_id, "up").await.unwrap();
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
+        .await.unwrap();
+
+    assert_eq!(posts[0].id, id_b);
+    assert_eq!(posts[1].id, id_a);
+}
+
+#[sqlx::test]
+async fn get_feed_posts_sort_new(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let id_old = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-01-01T12:00:00Z")).await;
+    let id_new = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-01T12:00:00Z")).await;
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, None, user_id, false)
+        .await.unwrap();
+
+    assert_eq!(posts[0].id, id_new);
+    assert_eq!(posts[1].id, id_old);
+}
+
+#[sqlx::test]
+async fn get_feed_posts_month_filter(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let june_id = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(
+        &pool, 14, &cell, LAT, LNG,
+        &PostFilter { from: None, to: None, months: Some(vec![6]) },
+        SortOrder::Score, 50, None, user_id, false,
+    ).await.unwrap();
+
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].id, june_id);
+}
+
+#[sqlx::test]
+async fn get_feed_posts_date_range_filter(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let id_2024 = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2025-06-15T12:00:00Z")).await;
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(
+        &pool, 14, &cell, LAT, LNG,
+        &PostFilter {
+            from: Some(ts("2024-01-01T00:00:00Z")),
+            to:   Some(ts("2024-12-31T23:59:59Z")),
+            months: None,
+        },
+        SortOrder::Score, 50, None, user_id, false,
+    ).await.unwrap();
+
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].id, id_2024);
+}
+
+#[sqlx::test]
+async fn get_feed_posts_combined_filter(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2023-06-15T12:00:00Z")).await;
+    let june_2024 = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
+
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(
+        &pool, 14, &cell, LAT, LNG,
+        &PostFilter {
+            from: Some(ts("2024-01-01T00:00:00Z")),
+            to:   Some(ts("2024-12-31T23:59:59Z")),
+            months: Some(vec![6]),
+        },
+        SortOrder::Score, 50, None, user_id, false,
+    ).await.unwrap();
+
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].id, june_2024);
+}
+
+#[sqlx::test]
+async fn get_feed_posts_pagination(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    for i in 0..5 {
+        insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    }
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, None, user_id, false)
+        .await.unwrap();
+    assert_eq!(page1.len(), 3);
+
+    let last = page1.last().unwrap();
+    let cursor = FeedCursor {
+        sort: SortOrder::Score,
+        score: Some(last.upvotes - last.downvotes),
+        published_at: last.published_at.expect("feed posts are published"),
+        id: last.id,
+    };
+    let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, Some(&cursor), user_id, false)
+        .await.unwrap();
+    assert_eq!(page2.len(), 2);
+
+    let all_ids: Vec<_> = page1.iter().chain(page2.iter()).map(|p| p.id).collect();
+    let unique: std::collections::HashSet<_> = all_ids.iter().collect();
+    assert_eq!(unique.len(), 5);
+}
+
+// ── votes ─────────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn apply_vote_updates_counts(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "vote me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.upvotes, 1);
+    assert_eq!(post.downvotes, 0);
+}
+
+#[sqlx::test]
+async fn apply_vote_changing_direction_recalculates(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "flip me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    apply_vote(&pool, post_id, user_id, "down").await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.upvotes, 0);
+    assert_eq!(post.downvotes, 1);
+}
+
+#[sqlx::test]
+async fn remove_vote_decrements_count(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "unvote me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    remove_vote(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.upvotes, 0);
+}
+
+#[sqlx::test]
+async fn remove_vote_is_idempotent(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "no vote", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    remove_vote(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(post.upvotes, 0);
+}
+
+// ── soft delete / restore / hard delete ───────────────────────────────────
+
+#[sqlx::test]
+async fn soft_delete_hides_post(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    let err = get_post_by_id(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn soft_delete_is_idempotent(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+}
+
+#[sqlx::test]
+async fn soft_delete_wrong_user_returns_forbidden(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let err = soft_delete_post(&pool, post_id, user_b).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+#[sqlx::test]
+async fn soft_delete_nonexistent_returns_not_found(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let err = soft_delete_post(&pool, Uuid::new_v4(), user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn restore_makes_post_accessible(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "restore me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    restore_post(&pool, post_id, user_id).await.unwrap();
+    get_post_by_id(&pool, post_id, user_id).await.unwrap();
+}
+
+#[sqlx::test]
+async fn restore_wrong_user_returns_forbidden(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_a).await.unwrap();
+    let err = restore_post(&pool, post_id, user_b).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+#[sqlx::test]
+async fn hard_delete_removes_post(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "gone", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    hard_delete_post(&pool, post_id, user_id).await.unwrap();
+    let err = soft_delete_post(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn hard_delete_requires_soft_delete_first(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "active", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let err = hard_delete_post(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+// ── my posts ──────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_my_posts_returns_active_posts(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let posts = get_my_posts(&pool, user_id, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 2);
+}
+
+#[sqlx::test]
+async fn get_my_posts_excludes_deleted(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, id_a, user_id).await.unwrap();
+    let posts = get_my_posts(&pool, user_id, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 1);
+}
+
+#[sqlx::test]
+async fn get_my_deleted_posts_returns_deleted(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "deleted", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    let deleted = get_my_deleted_posts(&pool, user_id).await.unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].id, post_id);
+}
+
+// ── discovery ─────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_discovery_clusters_live_query(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "discoverable", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let clusters = get_discovery_clusters(&pool, LAT, LNG, &no_filter(), user_id).await.unwrap();
+    assert!(!clusters.is_empty());
+    assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
+    assert_eq!(clusters.iter().map(|c| c.friend_count).sum::<i64>(), 0);
+}
+
+#[sqlx::test]
+async fn get_discovery_clusters_month_filter(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
+    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
+    let filter = PostFilter { from: None, to: None, months: Some(vec![6]) };
+    let clusters = get_discovery_clusters(&pool, LAT, LNG, &filter, user_id).await.unwrap();
+    assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
+}
+
+// ── get_user_posts_in_range ───────────────────────────────────────────────
+
+#[sqlx::test]
+async fn user_posts_self_returns_own_from_anywhere(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 1);
+}
+
+#[sqlx::test]
+async fn user_posts_other_only_returns_in_range(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    insert_post(&pool, author, "nearby", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 1);
+}
+
+#[sqlx::test]
+async fn user_posts_other_out_of_range_empty(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    insert_post(&pool, author, "far away", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let posts = get_user_posts_in_range(&pool, caller, author, 0.0, 0.0, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 0);
+}
+
+#[sqlx::test]
+async fn user_posts_other_respects_limit_offset(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    for i in 0..3 {
+        insert_post(&pool, author, &format!("p{i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    }
+    let page1 = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 2, 0).await.unwrap();
+    assert_eq!(page1.len(), 2);
+    let page2 = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 2, 2).await.unwrap();
+    assert_eq!(page2.len(), 1);
+}
+
+#[sqlx::test]
+async fn user_posts_self_respects_limit_not_capped_at_50(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    for i in 0..3 {
+        insert_post(&pool, user_id, &format!("p{i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    }
+    let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0, 1, 0).await.unwrap();
+    assert_eq!(posts.len(), 1);
+}
+
+#[sqlx::test]
+async fn user_posts_friends_only_hidden_without_friendship(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 50, 0).await.unwrap();
+    assert_eq!(posts.len(), 0);
+}
+
+// ── drafts ────────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn insert_post_as_draft_has_null_published_at(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let published_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT published_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(&pool).await.unwrap();
+    assert!(published_at.is_none());
+}
+
+#[sqlx::test]
+async fn insert_post_as_published_has_published_at(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let published_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT published_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(&pool).await.unwrap();
+    assert!(published_at.is_some());
+}
+
+#[sqlx::test]
+async fn get_my_drafts_returns_only_drafts(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "published", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let draft_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let drafts = get_my_drafts(&pool, user_id).await.unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, draft_id);
+    assert!(drafts[0].published_at.is_none());
+}
+
+#[sqlx::test]
+async fn get_my_drafts_excludes_other_users(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    insert_post(&pool, user_a, "alice draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let drafts = get_my_drafts(&pool, user_b).await.unwrap();
+    assert_eq!(drafts.len(), 0);
+}
+
+#[sqlx::test]
+async fn draft_not_visible_in_feed(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
+    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false).await.unwrap();
+    assert_eq!(posts.len(), 0);
+}
+
+// ── publish_draft ─────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn publish_draft_sets_published_at(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    publish_draft(&pool, post_id, user_id).await.unwrap();
+    let published_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT published_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(&pool).await.unwrap();
+    assert!(published_at.is_some());
+}
+
+#[sqlx::test]
+async fn publish_draft_multibyte_body_at_limit_succeeds(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let body: String = "😀".repeat(1000);
+    let post_id = insert_post(&pool, user_id, &body, LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    publish_draft(&pool, post_id, user_id).await.unwrap();
+}
+
+#[sqlx::test]
+async fn publish_draft_body_over_char_limit_rejected(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let body: String = "a".repeat(1001);
+    let post_id = insert_post(&pool, user_id, &body, LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::BadRequest(_)));
+}
+
+#[sqlx::test]
+async fn publish_draft_empty_body_rejected(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::BadRequest(_)));
+}
+
+#[sqlx::test]
+async fn publish_draft_wrong_user_forbidden(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    let post_id = insert_post(&pool, user_a, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = publish_draft(&pool, post_id, user_b).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+#[sqlx::test]
+async fn publish_draft_nonexistent_not_found(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let err = publish_draft(&pool, Uuid::new_v4(), user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn publish_draft_already_published_forbidden(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+// ── edit_post ─────────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn edit_post_body_updates_draft(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "original", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    edit_post(&pool, post_id, user_id, &EditPostRequest { body: Some("updated".into()), visibility: None }).await.unwrap();
+    let body: String = sqlx::query_scalar("SELECT body FROM posts WHERE id = $1").bind(post_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(body, "updated");
+}
+
+#[sqlx::test]
+async fn edit_post_body_on_published_forbidden(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let err = edit_post(&pool, post_id, user_id, &EditPostRequest { body: Some("nope".into()), visibility: None }).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+#[sqlx::test]
+async fn edit_post_visibility_works_on_published(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    edit_post(&pool, post_id, user_id, &EditPostRequest { body: None, visibility: Some(Visibility::Friends) }).await.unwrap();
+    let vis: String = sqlx::query_scalar("SELECT visibility::text FROM posts WHERE id = $1").bind(post_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(vis, "friends");
+}
+
+#[sqlx::test]
+async fn edit_post_wrong_user_forbidden(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = edit_post(&pool, post_id, user_b, &EditPostRequest { body: Some("hacked".into()), visibility: None }).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+#[sqlx::test]
+async fn edit_post_not_found(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let err = edit_post(&pool, Uuid::new_v4(), user_id, &EditPostRequest { body: Some("x".into()), visibility: None }).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+// ── delete_post ───────────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn delete_draft_hard_deletes_immediately(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    delete_post(&pool, post_id, user_id).await.unwrap();
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+        .bind(post_id).fetch_one(&pool).await.unwrap();
+    assert!(!exists);
+}
+
+#[sqlx::test]
+async fn delete_published_soft_deletes(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    delete_post(&pool, post_id, user_id).await.unwrap();
+    let deleted_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT deleted_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(&pool).await.unwrap();
+    assert!(deleted_at.is_some());
+}
+
+#[sqlx::test]
+async fn delete_post_wrong_user_forbidden(pool: PgPool) {
+    let user_a = seed_user_named(&pool, "alice").await;
+    let user_b = seed_user_named(&pool, "bob").await;
+    let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let err = delete_post(&pool, post_id, user_b).await.unwrap_err();
+    assert!(matches!(err, AppError::Forbidden));
+}
+
+// ── interaction guards ────────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn vote_on_draft_returns_not_found(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = apply_vote(&pool, post_id, user_id, "up").await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn remove_vote_on_draft_returns_not_found(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let err = remove_vote(&pool, post_id, user_id).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn vote_on_private_post_of_other_user_returns_not_found(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let voter  = seed_user_named(&pool, "voter").await;
+    let post_id = insert_post(&pool, author, "private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    let err = apply_vote(&pool, post_id, voter, "up").await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn vote_on_friends_only_post_without_friendship_returns_not_found(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let voter  = seed_user_named(&pool, "voter").await;
+    let post_id = insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    let err = apply_vote(&pool, post_id, voter, "up").await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn vote_on_friends_only_post_with_friendship_succeeds(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let voter  = seed_user_named(&pool, "voter").await;
+    let post_id = insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    seed_friendship(&pool, author, voter).await;
+    apply_vote(&pool, post_id, voter, "up").await.unwrap();
+}
+
+#[sqlx::test]
+async fn vote_on_own_private_post_succeeds(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "my private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+}
