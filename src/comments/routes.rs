@@ -40,7 +40,7 @@ async fn create_comment(
     if body.body.is_empty() {
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
-    if body.body.len() > 500 {
+    if body.body.chars().count() > 500 {
         return Err(AppError::BadRequest("body cannot exceed 500 characters".into()));
     }
     let comment_id = insert_comment(&state.pool, post_id, auth.user_id, &body.body).await?;

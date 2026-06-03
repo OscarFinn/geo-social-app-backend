@@ -653,7 +653,7 @@ pub async fn publish_draft(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Resul
         Some(ref b) if b.trim().is_empty() => {
             return Err(AppError::BadRequest("cannot publish a post with an empty body".into()));
         }
-        Some(ref b) if b.len() > 1000 => {
+        Some(ref b) if b.chars().count() > 1000 => {
             return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
         }
         _ => {}
@@ -695,7 +695,7 @@ pub async fn edit_post(
         if published_at.is_some() {
             return Err(AppError::Forbidden);
         }
-        if b.len() > 1000 {
+        if b.chars().count() > 1000 {
             return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
         }
     }
@@ -1277,6 +1277,24 @@ mod tests {
         let published_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT published_at FROM posts WHERE id = $1")
             .bind(post_id).fetch_one(&pool).await.unwrap();
         assert!(published_at.is_some());
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_multibyte_body_at_limit_succeeds(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        // 1000 emoji = 1000 chars but 4000 bytes — must pass the char limit
+        let body: String = "😀".repeat(1000);
+        let post_id = insert_post(&pool, user_id, &body, LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        publish_draft(&pool, post_id, user_id).await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_body_over_char_limit_rejected(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let body: String = "a".repeat(1001);
+        let post_id = insert_post(&pool, user_id, &body, LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)));
     }
 
     #[sqlx::test]

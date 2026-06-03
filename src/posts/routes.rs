@@ -99,7 +99,7 @@ async fn create_post(
     if body.publish && body.body.is_empty() {
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
-    if body.body.len() > 1000 {
+    if body.body.chars().count() > 1000 {
         return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
     }
     let post_id = insert_post(
