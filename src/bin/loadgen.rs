@@ -8,7 +8,6 @@
 
 use argon2::{Argon2, PasswordHasher};
 use chrono::{DateTime, Duration, Utc};
-use h3o::{LatLng, Resolution};
 use rand::prelude::*;
 use rand_distr::Normal;
 use sqlx::postgres::PgPoolOptions;
@@ -91,19 +90,6 @@ impl Config {
 
         Config { users, posts, seed, truncate }
     }
-}
-
-// ── H3 helper ────────────────────────────────────────────────────────────────
-fn h3_cells(lat: f64, lng: f64) -> [String; 6] {
-    let ll = LatLng::new(lat, lng).unwrap();
-    [
-        ll.to_cell(Resolution::Nine).to_string(),
-        ll.to_cell(Resolution::Ten).to_string(),
-        ll.to_cell(Resolution::Eleven).to_string(),
-        ll.to_cell(Resolution::Twelve).to_string(),
-        ll.to_cell(Resolution::Thirteen).to_string(),
-        ll.to_cell(Resolution::Fourteen).to_string(),
-    ]
 }
 
 // ── Weighted pick ─────────────────────────────────────────────────────────────
@@ -254,7 +240,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
             let lat = anchor_lat + norm_lat.sample(rng);
             let lng = anchor_lng + norm_lng.sample(rng);
 
-            let h3 = h3_cells(lat, lng);
+            let h3 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
 
             let pt_idx = weighted(rng, &post_type_weights);
             let post_type = ["text_only", "camera", "album"][pt_idx];

@@ -3,7 +3,6 @@
 // All users get password: password123
 
 use argon2::{Argon2, PasswordHasher};
-use h3o::{LatLng, Resolution};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -12,18 +11,6 @@ fn hash_pw(pw: &str) -> String {
         .hash_password(pw.as_bytes())
         .unwrap()
         .to_string()
-}
-
-fn h3_cells(lat: f64, lng: f64) -> (String, String, String, String, String, String) {
-    let ll = LatLng::new(lat, lng).unwrap();
-    (
-        ll.to_cell(Resolution::Nine).to_string(),
-        ll.to_cell(Resolution::Ten).to_string(),
-        ll.to_cell(Resolution::Eleven).to_string(),
-        ll.to_cell(Resolution::Twelve).to_string(),
-        ll.to_cell(Resolution::Thirteen).to_string(),
-        ll.to_cell(Resolution::Fourteen).to_string(),
-    )
 }
 
 #[tokio::main]
@@ -135,7 +122,7 @@ async fn main() -> anyhow::Result<()> {
     println!("Seeding {} posts...", posts.len());
     let mut post_ids: Vec<Uuid> = Vec::new();
     for (user_id, lat, lng, body, image_url) in posts {
-        let (r9, r10, r11, r12, r13, r14) = h3_cells(*lat, *lng);
+        let [r9, r10, r11, r12, r13, r14] = backend::posts::geo::h3_cells(*lat, *lng)?;
         let wkt = format!("POINT({lng} {lat})");
         let post_type = if image_url.is_some() { "camera" } else { "text_only" };
         let post_id: Uuid = sqlx::query_scalar(
