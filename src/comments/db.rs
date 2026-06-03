@@ -1,6 +1,6 @@
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
-use crate::error::AppError;
+use crate::{common::forbidden_or_not_found, error::AppError};
 use super::models::Comment;
 
 pub async fn insert_comment(
@@ -91,7 +91,7 @@ pub async fn delete_comment(
             .bind(comment_id)
             .fetch_one(pool)
             .await?;
-        return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        return Err(forbidden_or_not_found(exists));
     };
 
     let post_id: Uuid = row.get("post_id");

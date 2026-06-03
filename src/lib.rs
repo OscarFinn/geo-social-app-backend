@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod comments;
+pub mod common;
 pub mod config;
 pub mod error;
 pub mod posts;

@@ -5,12 +5,6 @@ use uuid::Uuid;
 fn default_limit() -> u32 { 50 }
 fn default_offset() -> u32 { 0 }
 
-// ── Shared response types ─────────────────────────────────────────────────────
-
-#[derive(Serialize)]
-pub struct IdResponse {
-    pub id: Uuid,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "post_type", rename_all = "snake_case")]

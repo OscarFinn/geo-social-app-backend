@@ -7,6 +7,7 @@ use axum::{
 use uuid::Uuid;
 use crate::{
     auth::middleware::AuthUser,
+    common::{validate_coords, IdResponse},
     error::AppError,
     state::AppState,
 };
@@ -21,7 +22,7 @@ use super::{
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
-        IdResponse, MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder,
+        MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder,
         StatsQuery, VoteRequest,
     },
 };
@@ -56,15 +57,6 @@ pub fn routes() -> Router<AppState> {
         .route("/me/drafts", get(my_drafts))
 }
 
-fn validate_coords(lat: f64, lng: f64) -> Result<(), AppError> {
-    if lat < -90.0 || lat > 90.0 {
-        return Err(AppError::BadRequest("lat must be between -90 and 90".into()));
-    }
-    if lng < -180.0 || lng > 180.0 {
-        return Err(AppError::BadRequest("lng must be between -180 and 180".into()));
-    }
-    Ok(())
-}
 
 fn parse_months(raw: &str) -> Result<Vec<i32>, AppError> {
     raw.split(',')

@@ -1,6 +1,6 @@
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
-use crate::{error::AppError, users::models::UserCard};
+use crate::{common::forbidden_or_not_found, error::AppError, users::models::UserCard};
 use super::models::{FriendRequestResult, FriendRequestView, Relationship};
 
 // Private flat row for JOIN queries — converted to FriendRequestView before returning.
@@ -183,7 +183,7 @@ pub async fn delete_friend_request(
                 .bind(request_id)
                 .fetch_one(pool)
                 .await?;
-        return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        return Err(forbidden_or_not_found(exists));
     }
     Ok(())
 }

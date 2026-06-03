@@ -7,12 +7,13 @@ use axum::{
 use uuid::Uuid;
 use crate::{
     auth::middleware::AuthUser,
+    common::IdResponse,
     error::AppError,
     state::AppState,
 };
 use super::{
     db::{delete_comment, get_comments_for_post, insert_comment},
-    models::{Comment, CreateCommentRequest, IdResponse},
+    models::{Comment, CreateCommentRequest},
 };
 
 pub fn routes() -> Router<AppState> {

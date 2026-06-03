@@ -1,7 +1,7 @@
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
-use crate::error::AppError;
+use crate::{common::forbidden_or_not_found, error::AppError};
 use super::models::{DeletedPostSummary, DiscoveryCluster, EditPostRequest, FeedChangedResult, FeedCursor, MapPost, Post, PostFilter, PostStats, PostType, SortOrder, Visibility};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
@@ -513,7 +513,7 @@ pub async fn soft_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Re
             .bind(post_id)
             .fetch_one(pool)
             .await?;
-        return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        return Err(forbidden_or_not_found(exists));
     }
     Ok(())
 }
@@ -534,7 +534,7 @@ pub async fn restore_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result
             .bind(post_id)
             .fetch_one(pool)
             .await?;
-        return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        return Err(forbidden_or_not_found(exists));
     }
     Ok(())
 }
@@ -552,7 +552,7 @@ pub async fn hard_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Re
             .bind(post_id)
             .fetch_one(pool)
             .await?;
-        return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        return Err(forbidden_or_not_found(exists));
     }
     Ok(())
 }
@@ -630,7 +630,7 @@ pub async fn publish_draft(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Resul
         None => {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
                 .bind(post_id).fetch_one(pool).await?;
-            return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+            return Err(forbidden_or_not_found(exists));
         }
         Some(ref b) if b.trim().is_empty() => {
             return Err(AppError::BadRequest("cannot publish a post with an empty body".into()));

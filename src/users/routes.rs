@@ -6,6 +6,7 @@ use axum::{
 use uuid::Uuid;
 use crate::{
     auth::middleware::AuthUser,
+    common::validate_coords,
     error::AppError,
     posts::{db::get_user_posts_in_range, models::Post},
     state::AppState,
@@ -76,12 +77,7 @@ async fn user_posts(
     Path(id): Path<Uuid>,
     Query(params): Query<UserPostsQuery>,
 ) -> Result<Json<Vec<Post>>, AppError> {
-    if params.lat < -90.0 || params.lat > 90.0 {
-        return Err(AppError::BadRequest("lat must be between -90 and 90".into()));
-    }
-    if params.lng < -180.0 || params.lng > 180.0 {
-        return Err(AppError::BadRequest("lng must be between -180 and 180".into()));
-    }
+    validate_coords(params.lat, params.lng)?;
     Ok(Json(get_user_posts_in_range(
         &state.pool, auth.user_id, id, params.lat, params.lng, params.limit, params.offset,
     ).await?))

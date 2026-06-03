@@ -2,10 +2,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use chrono::{DateTime, Utc};
 
-#[derive(Serialize)]
-pub struct IdResponse {
-    pub id: Uuid,
-}
 
 #[derive(Deserialize)]
 pub struct CreateCommentRequest {
