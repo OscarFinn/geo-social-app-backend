@@ -12,6 +12,7 @@ use crate::{
     state::AppState,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use super::geo::haversine_m;
 use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_clusters, get_feed_changed,
@@ -80,15 +81,6 @@ fn build_filter(
     Ok(PostFilter { from, to, months })
 }
 
-/// Haversine distance in metres between two lat/lng points.
-fn haversine_m(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
-    const R: f64 = 6_371_000.0;
-    let dlat = (lat2 - lat1).to_radians();
-    let dlng = (lng2 - lng1).to_radians();
-    let a = (dlat / 2.0).sin().powi(2)
-        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlng / 2.0).sin().powi(2);
-    R * 2.0 * a.sqrt().asin()
-}
 
 async fn create_post(
     State(state): State<AppState>,

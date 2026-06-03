@@ -1,47 +1,13 @@
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
-use h3o::{CellIndex, LatLng, Resolution};
+use h3o::Resolution;
 use crate::{common::forbidden_or_not_found, error::AppError};
+use super::geo::{lat_lng_to_cells, resolution_to_column};
 use super::models::{DeletedPostSummary, DiscoveryCluster, EditPostRequest, FeedChangedResult, FeedCursor, MapPost, Post, PostFilter, PostStats, PostType, SortOrder, Visibility};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
-
-// ── H3 helpers ────────────────────────────────────────────────────────────────
-
-fn lat_lng_to_cells(lat: f64, lng: f64, resolution: Resolution, radius_m: f64) -> Result<Vec<String>, AppError> {
-    let ll = LatLng::new(lat, lng)
-        .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
-    let center = ll.to_cell(resolution);
-    let cell_size_m = center.area_m2().sqrt();
-    let k = (radius_m / cell_size_m).ceil() as u32;
-    Ok(center
-        .grid_disk::<Vec<_>>(k)
-        .into_iter()
-        .map(|c: CellIndex| c.to_string())
-        .collect())
-}
-
-/// Returns H3 cell IDs within `radius_m` metres of the given point at `resolution`.
-/// Used by route handlers for viewport culling before hitting the DB.
-pub fn cells_within_radius(lat: f64, lng: f64, resolution: u8, radius_m: f64) -> Result<Vec<String>, AppError> {
-    let res = Resolution::try_from(resolution)
-        .map_err(|_| AppError::BadRequest("resolution must be 9–14".into()))?;
-    lat_lng_to_cells(lat, lng, res, radius_m)
-}
-
-fn resolution_to_column(resolution: u8) -> Result<&'static str, AppError> {
-    match resolution {
-        9  => Ok("h3_r9"),
-        10 => Ok("h3_r10"),
-        11 => Ok("h3_r11"),
-        12 => Ok("h3_r12"),
-        13 => Ok("h3_r13"),
-        14 => Ok("h3_r14"),
-        _ => Err(AppError::BadRequest("resolution must be 9–14".into())),
-    }
-}
 
 // ── Shared query builder helpers ──────────────────────────────────────────────
 
@@ -138,15 +104,7 @@ pub async fn insert_post(
     visibility: Visibility,
     publish: bool,
 ) -> Result<Uuid, AppError> {
-    let ll = LatLng::new(lat, lng)
-        .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
-
-    let h3_r9  = ll.to_cell(Resolution::Nine).to_string();
-    let h3_r10 = ll.to_cell(Resolution::Ten).to_string();
-    let h3_r11 = ll.to_cell(Resolution::Eleven).to_string();
-    let h3_r12 = ll.to_cell(Resolution::Twelve).to_string();
-    let h3_r13 = ll.to_cell(Resolution::Thirteen).to_string();
-    let h3_r14 = ll.to_cell(Resolution::Fourteen).to_string();
+    let [h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14] = super::geo::h3_cells(lat, lng)?;
     let wkt = format!("POINT({lng} {lat})");
 
     let post_id: Uuid = sqlx::query_scalar(
@@ -742,6 +700,7 @@ pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<De
 mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
+    use h3o::LatLng;
     use sqlx::PgPool;
 
     async fn seed_user(pool: &PgPool) -> Uuid {
