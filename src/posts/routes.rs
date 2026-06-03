@@ -140,6 +140,7 @@ async fn map_posts(
         &filter,
         params.sort,
         auth.user_id,
+        params.friends_only,
     )
     .await?;
     Ok(Json(posts))
@@ -173,6 +174,7 @@ async fn feed(
         limit,
         cursor.as_ref(),
         auth.user_id,
+        params.friends_only,
     )
     .await?;
 

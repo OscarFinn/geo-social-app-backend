@@ -75,7 +75,7 @@ fn push_st_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, ra
 
 fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     qb.push(
-        "SELECT p.id, p.user_id, u.username, p.body,
+        "SELECT p.id, p.user_id, u.username, u.display_name, u.avatar_url, p.body,
                 ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
                 p.image_url, p.post_type, p.visibility,
                 p.upvotes, p.downvotes, p.pinned_at, p.published_at,
@@ -84,7 +84,12 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     qb.push_bind(caller_id);
     qb.push(
         ") AS user_vote,
-                (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
+                (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count,
+                EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = "
+    );
+    qb.push_bind(caller_id);
+    qb.push(
+        " AND f.friend_id = p.user_id) AS is_friend
          FROM posts p
          JOIN users u ON u.id = p.user_id"
     );
@@ -141,6 +146,7 @@ pub async fn get_map_posts(
     filter: &PostFilter,
     sort: SortOrder,
     caller_id: Uuid,
+    friends_only: bool,
 ) -> Result<Vec<MapPost>, AppError> {
     let col = resolution_to_column(resolution)?;
     let order_expr = match sort {
@@ -162,6 +168,11 @@ pub async fn get_map_posts(
     push_visibility_filter(&mut qb, caller_id);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
+    if friends_only {
+        qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
+        qb.push_bind(caller_id);
+        qb.push(" AND f.friend_id = p.user_id)");
+    }
     qb.push(format!(" ORDER BY p.{col}, {order_expr}"));
 
     let mut posts: Vec<MapPost> = qb.build_query_as().fetch_all(pool).await?;
@@ -184,6 +195,7 @@ pub async fn get_feed_posts(
     limit: u32,
     cursor: Option<&FeedCursor>,
     caller_id: Uuid,
+    friends_only: bool,
 ) -> Result<Vec<Post>, AppError> {
     let col = resolution_to_column(resolution)?;
     let order_expr = match sort {
@@ -198,6 +210,11 @@ pub async fn get_feed_posts(
     push_visibility_filter(&mut qb, caller_id);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
+    if friends_only {
+        qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
+        qb.push_bind(caller_id);
+        qb.push(" AND f.friend_id = p.user_id)");
+    }
 
     if let Some(c) = cursor {
         match sort {
@@ -653,7 +670,7 @@ mod tests {
         insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
-        let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id)
+        let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
             .await.unwrap();
 
         assert_eq!(results.len(), 1);
@@ -669,7 +686,7 @@ mod tests {
         soft_delete_post(&pool, id_a, user_id).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
-        let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id)
+        let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
             .await.unwrap();
 
         assert_eq!(results[0].post_count, 1);
@@ -683,7 +700,7 @@ mod tests {
         insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
             .await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -698,7 +715,7 @@ mod tests {
         apply_vote(&pool, id_b, user_id, "up").await.unwrap();
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_b);
@@ -712,7 +729,7 @@ mod tests {
         let id_new = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-01T12:00:00Z")).await;
 
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, None, user_id)
+        let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, None, user_id, false)
             .await.unwrap();
 
         assert_eq!(posts[0].id, id_new);
@@ -729,7 +746,7 @@ mod tests {
         let posts = get_feed_posts(
             &pool, 14, &cell, LAT, LNG,
             &PostFilter { from: None, to: None, months: Some(vec![6]) },
-            SortOrder::Score, 50, None, user_id,
+            SortOrder::Score, 50, None, user_id, false,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -750,7 +767,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: None,
             },
-            SortOrder::Score, 50, None, user_id,
+            SortOrder::Score, 50, None, user_id, false,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -772,7 +789,7 @@ mod tests {
                 to:   Some(ts("2024-12-31T23:59:59Z")),
                 months: Some(vec![6]),
             },
-            SortOrder::Score, 50, None, user_id,
+            SortOrder::Score, 50, None, user_id, false,
         ).await.unwrap();
 
         assert_eq!(posts.len(), 1);
@@ -786,7 +803,7 @@ mod tests {
             insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
         }
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, None, user_id)
+        let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, None, user_id, false)
             .await.unwrap();
         assert_eq!(page1.len(), 3);
 
@@ -797,7 +814,7 @@ mod tests {
             published_at: last.published_at.expect("feed posts are published"),
             id: last.id,
         };
-        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, Some(&cursor), user_id)
+        let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, Some(&cursor), user_id, false)
             .await.unwrap();
         assert_eq!(page2.len(), 2);
 

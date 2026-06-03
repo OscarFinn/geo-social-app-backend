@@ -38,6 +38,8 @@ pub struct Post {
     pub id: Uuid,
     pub user_id: Uuid,
     pub username: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
     pub body: String,
     pub lat: f64,
     pub lng: f64,
@@ -50,6 +52,7 @@ pub struct Post {
     pub published_at: Option<DateTime<Utc>>,
     pub user_vote: Option<String>,
     pub comment_count: i64,
+    pub is_friend: bool,
 }
 
 /// Slim map tile — one per hex, returned by /posts/map.
@@ -178,6 +181,8 @@ pub struct MapQuery {
     pub months: Option<String>,
     #[serde(default)]
     pub sort: SortOrder,
+    #[serde(default)]
+    pub friends_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +199,8 @@ pub struct FeedQuery {
     #[serde(default = "default_limit")]
     pub limit: u32,
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub friends_only: bool,
 }
 
 #[derive(Deserialize)]
