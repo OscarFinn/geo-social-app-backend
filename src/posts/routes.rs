@@ -13,10 +13,10 @@ use crate::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::{
     db::{
-        apply_vote, edit_post, get_discovery_clusters, get_feed_changed, get_feed_posts,
-        get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts, get_post_by_id,
-        get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
-        soft_delete_post, READABLE_RADIUS_M,
+        apply_vote, delete_post, edit_post, get_discovery_clusters, get_feed_changed,
+        get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
+        get_post_by_id, get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote,
+        restore_post, READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
@@ -46,7 +46,7 @@ pub fn routes() -> Router<AppState> {
         .route("/posts/feed/changed", get(feed_changed))
         .route("/posts/stats", get(stats))
         .route("/posts/discovery", get(discovery))
-        .route("/posts/{id}", get(get_post).delete(delete_post).patch(edit_post_handler))
+        .route("/posts/{id}", get(get_post).delete(delete_post_handler).patch(edit_post_handler))
         .route("/posts/{id}/vote", post(vote).delete(unvote))
         .route("/posts/{id}/publish", post(publish_draft_handler))
         .route("/posts/{id}/restore", post(restore_post_handler))
@@ -262,12 +262,12 @@ async fn get_post(
     Ok(Json(post))
 }
 
-async fn delete_post(
+async fn delete_post_handler(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    soft_delete_post(&state.pool, id, auth.user_id).await?;
+    delete_post(&state.pool, id, auth.user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

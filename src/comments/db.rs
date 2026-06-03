@@ -11,6 +11,16 @@ pub async fn insert_comment(
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
 
+    let published: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1 AND published_at IS NOT NULL AND deleted_at IS NULL)",
+    )
+    .bind(post_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !published {
+        return Err(AppError::NotFound);
+    }
+
     let comment_id: Uuid = sqlx::query_scalar(
         "INSERT INTO comments (post_id, user_id, body)
          VALUES ($1, $2, $3)
@@ -125,6 +135,20 @@ mod tests {
         .get("id")
     }
 
+    async fn seed_draft(pool: &PgPool, user_id: Uuid) -> Uuid {
+        sqlx::query(
+            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
+             VALUES ($1, 'draft body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326),
+                     'cell9', 'cell10', 'cell11', 'cell12', 'cell13', 'cell14')
+             RETURNING id",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("id")
+    }
+
     #[sqlx::test]
     async fn insert_comment_stores_body(pool: PgPool) {
         let user_id = seed_user(&pool).await;
@@ -145,6 +169,18 @@ mod tests {
         let user_id = seed_user(&pool).await;
 
         let err = insert_comment(&pool, Uuid::new_v4(), user_id, "oops")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn insert_comment_on_draft_returns_not_found(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = seed_draft(&pool, user_id).await;
+
+        let err = insert_comment(&pool, post_id, user_id, "sneaky")
             .await
             .unwrap_err();
 

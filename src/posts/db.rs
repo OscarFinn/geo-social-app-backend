@@ -327,6 +327,16 @@ pub async fn apply_vote(
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
 
+    let published: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1 AND published_at IS NOT NULL AND deleted_at IS NULL)",
+    )
+    .bind(post_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !published {
+        return Err(AppError::NotFound);
+    }
+
     sqlx::query(
         "INSERT INTO votes (user_id, post_id, direction)
          VALUES ($1, $2, $3)
@@ -364,6 +374,16 @@ pub async fn apply_vote(
 
 pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
+
+    let published: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1 AND published_at IS NOT NULL AND deleted_at IS NULL)",
+    )
+    .bind(post_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !published {
+        return Err(AppError::NotFound);
+    }
 
     sqlx::query("DELETE FROM votes WHERE user_id = $1 AND post_id = $2")
         .bind(user_id).bind(post_id)
@@ -459,7 +479,24 @@ pub async fn get_feed_changed(
     Ok(FeedChangedResult { added_count, stats_changed, next_since })
 }
 
-// ── Soft delete / restore / permanent delete ──────────────────────────────────
+// ── Delete / restore / permanent delete ──────────────────────────────────────
+
+/// Drafts are hard-deleted immediately; published posts are soft-deleted (30-day restore window).
+pub async fn delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
+    let result = sqlx::query(
+        "DELETE FROM posts WHERE id = $1 AND user_id = $2 AND published_at IS NULL AND deleted_at IS NULL",
+    )
+    .bind(post_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    if result.rows_affected() > 0 {
+        return Ok(());
+    }
+
+    soft_delete_post(pool, post_id, user_id).await
+}
 
 pub async fn soft_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
     // COALESCE preserves the original deleted_at if the post was already soft-deleted,
@@ -1259,6 +1296,55 @@ mod tests {
     async fn edit_post_not_found(pool: PgPool) {
         let user_id = seed_user(&pool).await;
         let err = edit_post(&pool, Uuid::new_v4(), user_id, &EditPostRequest { body: Some("x".into()), visibility: None }).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    // ── delete_post ───────────────────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn delete_draft_hard_deletes_immediately(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        delete_post(&pool, post_id, user_id).await.unwrap();
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+            .bind(post_id).fetch_one(&pool).await.unwrap();
+        assert!(!exists);
+    }
+
+    #[sqlx::test]
+    async fn delete_published_soft_deletes(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        delete_post(&pool, post_id, user_id).await.unwrap();
+        let deleted_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT deleted_at FROM posts WHERE id = $1")
+            .bind(post_id).fetch_one(&pool).await.unwrap();
+        assert!(deleted_at.is_some());
+    }
+
+    #[sqlx::test]
+    async fn delete_post_wrong_user_forbidden(pool: PgPool) {
+        let user_a = seed_user_named(&pool, "alice").await;
+        let user_b = seed_user_named(&pool, "bob").await;
+        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        let err = delete_post(&pool, post_id, user_b).await.unwrap_err();
+        assert!(matches!(err, AppError::Forbidden));
+    }
+
+    // ── interaction guards ────────────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn vote_on_draft_returns_not_found(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = apply_vote(&pool, post_id, user_id, "up").await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn remove_vote_on_draft_returns_not_found(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = remove_vote(&pool, post_id, user_id).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
     }
 }
