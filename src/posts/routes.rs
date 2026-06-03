@@ -96,7 +96,7 @@ async fn create_post(
     Json(body): Json<CreatePostRequest>,
 ) -> Result<Json<IdResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
-    if body.publish && body.body.is_empty() {
+    if body.publish && body.body.trim().is_empty() {
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
     if body.body.chars().count() > 1000 {

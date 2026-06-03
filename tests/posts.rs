@@ -71,6 +71,21 @@ async fn create_post_invalid_lng_returns_400(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn create_post_whitespace_only_body_when_publishing_returns_400(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let resp = app
+        .oneshot(authed_post(
+            "/posts",
+            json!({ "body": "   ", "lat": LONDON_LAT, "lng": LONDON_LNG, "post_type": "text_only", "publish": true }),
+            &token,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test]
 async fn create_post_returns_id(pool: PgPool) {
     let app = build_app(test_state(pool));
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
