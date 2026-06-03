@@ -134,6 +134,8 @@ pub struct PostFilter {
 
 // ── Request bodies ────────────────────────────────────────────────────────────
 
+fn default_true() -> bool { true }
+
 #[derive(Deserialize)]
 pub struct CreatePostRequest {
     pub body: String,
@@ -143,6 +145,8 @@ pub struct CreatePostRequest {
     pub post_type: PostType,
     #[serde(default = "default_public")]
     pub visibility: Visibility,
+    #[serde(default = "default_true")]
+    pub publish: bool,
 }
 
 #[derive(Deserialize)]

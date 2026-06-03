@@ -14,8 +14,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::{
     db::{
         apply_vote, get_discovery_clusters, get_feed_changed, get_feed_posts,
-        get_map_posts, get_my_deleted_posts, get_my_posts, get_post_by_id, get_post_stats,
-        hard_delete_post, insert_post, remove_vote, restore_post, soft_delete_post, READABLE_RADIUS_M,
+        get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts, get_post_by_id,
+        get_post_stats, hard_delete_post, insert_post, remove_vote, restore_post,
+        soft_delete_post, READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, FeedChangedQuery,
@@ -50,6 +51,7 @@ pub fn routes() -> Router<AppState> {
         .route("/posts/{id}/permanent", delete(permanent_delete_post))
         .route("/me/posts", get(my_posts))
         .route("/me/posts/deleted", get(my_deleted_posts))
+        .route("/me/drafts", get(my_drafts))
 }
 
 fn validate_coords(lat: f64, lng: f64) -> Result<(), AppError> {
@@ -100,7 +102,7 @@ async fn create_post(
     Json(body): Json<CreatePostRequest>,
 ) -> Result<Json<IdResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
-    if body.body.is_empty() {
+    if body.publish && body.body.is_empty() {
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
     if body.body.len() > 1000 {
@@ -115,6 +117,7 @@ async fn create_post(
         body.image_url.as_deref(),
         body.post_type,
         body.visibility,
+        body.publish,
     )
     .await?;
     Ok(Json(IdResponse { id: post_id }))
@@ -318,4 +321,11 @@ async fn my_deleted_posts(
 ) -> Result<Json<Vec<DeletedPostSummary>>, AppError> {
     let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
     Ok(Json(posts))
+}
+
+async fn my_drafts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<Post>>, AppError> {
+    Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
 }
