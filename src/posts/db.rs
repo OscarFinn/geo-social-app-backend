@@ -61,6 +61,12 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     );
 }
 
+fn push_friends_only_filter(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
+    qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
+    qb.push_bind(caller_id);
+    qb.push(" AND f.friend_id = p.user_id)");
+}
+
 // ── Visibility check ──────────────────────────────────────────────────────────
 
 pub async fn post_visible_to(
@@ -157,11 +163,7 @@ pub async fn get_map_posts(
     push_visibility_filter(&mut qb, caller_id);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
-    if friends_only {
-        qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
-        qb.push_bind(caller_id);
-        qb.push(" AND f.friend_id = p.user_id)");
-    }
+    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
     qb.push(format!(" ORDER BY p.{col}, {order_expr}"));
 
     let mut posts: Vec<MapPost> = qb.build_query_as().fetch_all(pool).await?;
@@ -199,11 +201,7 @@ pub async fn get_feed_posts(
     push_visibility_filter(&mut qb, caller_id);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
-    if friends_only {
-        qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
-        qb.push_bind(caller_id);
-        qb.push(" AND f.friend_id = p.user_id)");
-    }
+    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
 
     if let Some(c) = cursor {
         match sort {
