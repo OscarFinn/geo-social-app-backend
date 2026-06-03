@@ -307,6 +307,23 @@ pub async fn get_discovery_clusters(
 
 // ── Votes ─────────────────────────────────────────────────────────────────────
 
+async fn recalculate_vote_counts(
+    executor: impl sqlx::PgExecutor<'_>,
+    post_id: Uuid,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE posts SET
+            upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
+            downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
+            activity_at = now()
+         WHERE id = $1",
+    )
+    .bind(post_id)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 pub async fn apply_vote(
     pool: &PgPool,
     post_id: Uuid,
@@ -339,16 +356,7 @@ pub async fn apply_vote(
         e => AppError::Internal(e.into()),
     })?;
 
-    sqlx::query(
-        "UPDATE posts SET
-            upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
-            downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
-            activity_at = now()
-         WHERE id = $1",
-    )
-    .bind(post_id)
-    .execute(&mut *tx)
-    .await?;
+    recalculate_vote_counts(&mut *tx, post_id).await?;
 
     tx.commit().await?;
     Ok(())
@@ -366,16 +374,7 @@ pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query(
-        "UPDATE posts SET
-            upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
-            downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
-            activity_at = now()
-         WHERE id = $1",
-    )
-    .bind(post_id)
-    .execute(&mut *tx)
-    .await?;
+    recalculate_vote_counts(&mut *tx, post_id).await?;
 
     tx.commit().await?;
     Ok(())
