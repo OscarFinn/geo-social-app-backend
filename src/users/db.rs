@@ -1,7 +1,10 @@
 use sqlx::PgPool;
 use uuid::Uuid;
-use crate::error::AppError;
-use super::models::{MeProfile, UpdateMeRequest};
+use crate::{
+    error::AppError,
+    social::db::relationship_between,
+};
+use super::models::{MeProfile, UpdateMeRequest, UserCard, UserProfile};
 
 pub async fn get_me(pool: &PgPool, user_id: Uuid) -> Result<MeProfile, AppError> {
     sqlx::query_as::<_, MeProfile>(
@@ -39,6 +42,78 @@ pub async fn update_me(pool: &PgPool, user_id: Uuid, req: &UpdateMeRequest) -> R
     .await?;
 
     get_me(pool, user_id).await
+}
+
+pub async fn search_users(
+    pool: &PgPool,
+    caller_id: Uuid,
+    q: &str,
+    limit: i64,
+) -> Result<Vec<UserCard>, AppError> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Err(AppError::BadRequest("search query cannot be empty".into()));
+    }
+    sqlx::query_as::<_, UserCard>(
+        "SELECT id, username, display_name, avatar_url
+         FROM users
+         WHERE (username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%')
+           AND id <> $2
+         ORDER BY username
+         LIMIT $3",
+    )
+    .bind(q)
+    .bind(caller_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
+// Private intermediate row — the relationship field is computed separately.
+#[derive(sqlx::FromRow)]
+struct UserProfileRow {
+    id: Uuid,
+    username: String,
+    display_name: Option<String>,
+    bio: Option<String>,
+    avatar_url: Option<String>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    post_count: i64,
+    friend_count: i64,
+}
+
+pub async fn get_user_profile(
+    pool: &PgPool,
+    caller_id: Uuid,
+    target_id: Uuid,
+) -> Result<UserProfile, AppError> {
+    let row = sqlx::query_as::<_, UserProfileRow>(
+        "SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.created_at,
+                (SELECT count(*) FROM posts
+                 WHERE user_id = $1 AND deleted_at IS NULL AND published_at IS NOT NULL) AS post_count,
+                (SELECT count(*) FROM friendships WHERE user_id = $1) AS friend_count
+         FROM users u
+         WHERE u.id = $1",
+    )
+    .bind(target_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    let relationship = relationship_between(pool, caller_id, target_id).await?;
+
+    Ok(UserProfile {
+        id: row.id,
+        username: row.username,
+        display_name: row.display_name,
+        bio: row.bio,
+        avatar_url: row.avatar_url,
+        created_at: row.created_at,
+        post_count: row.post_count,
+        friend_count: row.friend_count,
+        relationship,
+    })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -133,5 +208,89 @@ mod tests {
             avatar_url: None,
         }).await.unwrap();
         assert_eq!(profile.display_name.as_deref(), Some("Bob"));
+    }
+
+    // ── search_users ──────────────────────────────────────────────────────────
+
+    async fn seed_named(pool: &PgPool, username: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO users (username, email, password_hash)
+             VALUES ($1, $2, 'hash') RETURNING id",
+        )
+        .bind(username)
+        .bind(format!("{username}@example.com"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn search_finds_by_username(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        seed_named(&pool, "alice").await;
+        seed_named(&pool, "bob").await;
+        let results = search_users(&pool, caller, "ali", 20).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "alice");
+    }
+
+    #[sqlx::test]
+    async fn search_finds_by_display_name(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        let id = seed_named(&pool, "xuser").await;
+        sqlx::query("UPDATE users SET display_name = 'Alice Wonder' WHERE id = $1")
+            .bind(id).execute(&pool).await.unwrap();
+        let results = search_users(&pool, caller, "Wonder", 20).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "xuser");
+    }
+
+    #[sqlx::test]
+    async fn search_excludes_self(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        // caller's username is "testuser" — a search for "test" should not include self
+        let results = search_users(&pool, caller, "test", 20).await.unwrap();
+        assert_eq!(results.len(), 0);
+    }
+
+    #[sqlx::test]
+    async fn search_rejects_empty_query(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        let err = search_users(&pool, caller, "  ", 20).await.unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)));
+    }
+
+    // ── get_user_profile ──────────────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn get_user_profile_returns_profile(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        let target = seed_named(&pool, "alice").await;
+        let profile = get_user_profile(&pool, caller, target).await.unwrap();
+        assert_eq!(profile.username, "alice");
+        assert_eq!(profile.post_count, 0);
+        assert_eq!(profile.friend_count, 0);
+    }
+
+    #[sqlx::test]
+    async fn get_user_profile_not_found(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        let err = get_user_profile(&pool, caller, Uuid::new_v4()).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn get_user_profile_shows_relationship(pool: PgPool) {
+        use crate::social::models::Relationship;
+        let caller = seed_user(&pool).await;
+        let target = seed_named(&pool, "alice").await;
+
+        let none = get_user_profile(&pool, caller, target).await.unwrap();
+        assert_eq!(none.relationship, Relationship::None);
+
+        sqlx::query("INSERT INTO friend_requests (requester_id, addressee_id) VALUES ($1, $2)")
+            .bind(caller).bind(target).execute(&pool).await.unwrap();
+        let sent = get_user_profile(&pool, caller, target).await.unwrap();
+        assert_eq!(sent.relationship, Relationship::RequestSent);
     }
 }

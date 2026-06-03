@@ -522,6 +522,30 @@ pub async fn get_my_posts(
     Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
+/// Returns another user's published posts visible to and in range of the caller.
+/// When target == caller, geofence is skipped (author reads their own from anywhere).
+pub async fn get_user_posts_in_range(
+    pool: &PgPool,
+    caller_id: Uuid,
+    target_id: Uuid,
+    lat: f64,
+    lng: f64,
+) -> Result<Vec<Post>, AppError> {
+    if target_id == caller_id {
+        return get_my_posts(pool, caller_id, 50, 0).await;
+    }
+
+    let mut qb = QueryBuilder::new("");
+    push_post_select(&mut qb, caller_id);
+    qb.push(" WHERE p.user_id = ");
+    qb.push_bind(target_id);
+    push_visibility_filter(&mut qb, caller_id);
+    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
+    qb.push(" ORDER BY p.published_at DESC");
+
+    Ok(qb.build_query_as().fetch_all(pool).await?)
+}
+
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {
     sqlx::query_as::<_, DeletedPostSummary>(
         "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
@@ -947,5 +971,45 @@ mod tests {
         let filter = PostFilter { from: None, to: None, months: Some(vec![6]) };
         let clusters = get_discovery_clusters(&pool, LAT, LNG, &filter, user_id).await.unwrap();
         assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
+    }
+
+    // ── get_user_posts_in_range ───────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn user_posts_self_returns_own_from_anywhere(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        insert_post(&pool, user_id, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
+        // Pass coords far away — author still sees their own posts
+        let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0).await.unwrap();
+        assert_eq!(posts.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn user_posts_other_only_returns_in_range(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let caller = seed_user_named(&pool, "caller").await;
+        insert_post(&pool, author, "nearby", LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
+        // Caller at same location — should see the post
+        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG).await.unwrap();
+        assert_eq!(posts.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn user_posts_other_out_of_range_empty(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let caller = seed_user_named(&pool, "caller").await;
+        insert_post(&pool, author, "far away", LAT, LNG, None, PostType::TextOnly, Visibility::Public).await.unwrap();
+        // Caller at 0,0 — well outside 500m
+        let posts = get_user_posts_in_range(&pool, caller, author, 0.0, 0.0).await.unwrap();
+        assert_eq!(posts.len(), 0);
+    }
+
+    #[sqlx::test]
+    async fn user_posts_friends_only_hidden_without_friendship(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let caller = seed_user_named(&pool, "caller").await;
+        insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends).await.unwrap();
+        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG).await.unwrap();
+        assert_eq!(posts.len(), 0);
     }
 }

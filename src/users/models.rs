@@ -1,9 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use crate::social::models::Relationship;
 
 /// Minimal identity projection — search results, friends list, request lists.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct UserCard {
     pub id: Uuid,
     pub username: String,
@@ -23,6 +24,20 @@ pub struct MeProfile {
     pub created_at: DateTime<Utc>,
     pub post_count: i64,
     pub friend_count: i64,
+}
+
+/// Another user's profile as seen by the caller.
+#[derive(Debug, Serialize)]
+pub struct UserProfile {
+    pub id: Uuid,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub bio: Option<String>,
+    pub avatar_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub post_count: i64,
+    pub friend_count: i64,
+    pub relationship: Relationship,
 }
 
 #[derive(Deserialize)]
