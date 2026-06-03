@@ -2,7 +2,7 @@ use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
 use h3o::{CellIndex, LatLng, Resolution};
 use crate::error::AppError;
-use super::models::{DeletedPostSummary, DiscoveryCluster, FeedChangedResult, FeedCursor, MapPost, Post, PostFilter, PostStats, PostType, SortOrder, Visibility};
+use super::models::{DeletedPostSummary, DiscoveryCluster, EditPostRequest, FeedChangedResult, FeedCursor, MapPost, Post, PostFilter, PostStats, PostType, SortOrder, Visibility};
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
@@ -573,6 +573,91 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
     Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
+pub async fn publish_draft(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<Uuid, AppError> {
+    let body: Option<String> = sqlx::query_scalar(
+        "SELECT body FROM posts WHERE id = $1 AND user_id = $2 AND published_at IS NULL AND deleted_at IS NULL",
+    )
+    .bind(post_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match body {
+        None => {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+                .bind(post_id).fetch_one(pool).await?;
+            return Err(if exists { AppError::Forbidden } else { AppError::NotFound });
+        }
+        Some(ref b) if b.trim().is_empty() => {
+            return Err(AppError::BadRequest("cannot publish a post with an empty body".into()));
+        }
+        Some(ref b) if b.len() > 1000 => {
+            return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+        }
+        _ => {}
+    }
+
+    sqlx::query(
+        "UPDATE posts SET published_at = now() WHERE id = $1 AND user_id = $2 AND published_at IS NULL",
+    )
+    .bind(post_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    Ok(post_id)
+}
+
+pub async fn edit_post(
+    pool: &PgPool,
+    post_id: Uuid,
+    user_id: Uuid,
+    req: &EditPostRequest,
+) -> Result<(), AppError> {
+    let row = sqlx::query(
+        "SELECT user_id, published_at FROM posts WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(post_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let row = row.ok_or(AppError::NotFound)?;
+    let owner: Uuid = row.get("user_id");
+    let published_at: Option<chrono::DateTime<chrono::Utc>> = row.get("published_at");
+
+    if owner != user_id {
+        return Err(AppError::Forbidden);
+    }
+
+    if let Some(ref b) = req.body {
+        if published_at.is_some() {
+            return Err(AppError::Forbidden);
+        }
+        if b.len() > 1000 {
+            return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+        }
+    }
+
+    if req.body.is_none() && req.visibility.is_none() {
+        return Ok(());
+    }
+
+    let mut qb = QueryBuilder::new("UPDATE posts SET ");
+    let mut needs_comma = false;
+    if let Some(ref b) = req.body {
+        qb.push("body = ").push_bind(b.as_str());
+        needs_comma = true;
+    }
+    if let Some(v) = req.visibility {
+        if needs_comma { qb.push(", "); }
+        qb.push("visibility = ").push_bind(v);
+    }
+    qb.push(" WHERE id = ").push_bind(post_id).push(" AND user_id = ").push_bind(user_id);
+    qb.build().execute(pool).await?;
+
+    Ok(())
+}
+
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {
     sqlx::query_as::<_, DeletedPostSummary>(
         "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
@@ -1087,5 +1172,93 @@ mod tests {
         let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
         let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false).await.unwrap();
         assert_eq!(posts.len(), 0);
+    }
+
+    // ── publish_draft ─────────────────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn publish_draft_sets_published_at(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        publish_draft(&pool, post_id, user_id).await.unwrap();
+        let published_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar("SELECT published_at FROM posts WHERE id = $1")
+            .bind(post_id).fetch_one(&pool).await.unwrap();
+        assert!(published_at.is_some());
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_empty_body_rejected(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)));
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_wrong_user_forbidden(pool: PgPool) {
+        let user_a = seed_user_named(&pool, "alice").await;
+        let user_b = seed_user_named(&pool, "bob").await;
+        let post_id = insert_post(&pool, user_a, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = publish_draft(&pool, post_id, user_b).await.unwrap_err();
+        assert!(matches!(err, AppError::Forbidden));
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_nonexistent_not_found(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let err = publish_draft(&pool, Uuid::new_v4(), user_id).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn publish_draft_already_published_forbidden(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "hello", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        let err = publish_draft(&pool, post_id, user_id).await.unwrap_err();
+        assert!(matches!(err, AppError::Forbidden));
+    }
+
+    // ── edit_post ─────────────────────────────────────────────────────────────
+
+    #[sqlx::test]
+    async fn edit_post_body_updates_draft(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "original", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        edit_post(&pool, post_id, user_id, &EditPostRequest { body: Some("updated".into()), visibility: None }).await.unwrap();
+        let body: String = sqlx::query_scalar("SELECT body FROM posts WHERE id = $1").bind(post_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(body, "updated");
+    }
+
+    #[sqlx::test]
+    async fn edit_post_body_on_published_forbidden(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        let err = edit_post(&pool, post_id, user_id, &EditPostRequest { body: Some("nope".into()), visibility: None }).await.unwrap_err();
+        assert!(matches!(err, AppError::Forbidden));
+    }
+
+    #[sqlx::test]
+    async fn edit_post_visibility_works_on_published(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "live", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        edit_post(&pool, post_id, user_id, &EditPostRequest { body: None, visibility: Some(Visibility::Friends) }).await.unwrap();
+        let vis: String = sqlx::query_scalar("SELECT visibility::text FROM posts WHERE id = $1").bind(post_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(vis, "friends");
+    }
+
+    #[sqlx::test]
+    async fn edit_post_wrong_user_forbidden(pool: PgPool) {
+        let user_a = seed_user_named(&pool, "alice").await;
+        let user_b = seed_user_named(&pool, "bob").await;
+        let post_id = insert_post(&pool, user_a, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+        let err = edit_post(&pool, post_id, user_b, &EditPostRequest { body: Some("hacked".into()), visibility: None }).await.unwrap_err();
+        assert!(matches!(err, AppError::Forbidden));
+    }
+
+    #[sqlx::test]
+    async fn edit_post_not_found(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let err = edit_post(&pool, Uuid::new_v4(), user_id, &EditPostRequest { body: Some("x".into()), visibility: None }).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
     }
 }

@@ -150,6 +150,12 @@ pub struct CreatePostRequest {
 }
 
 #[derive(Deserialize)]
+pub struct EditPostRequest {
+    pub body: Option<String>,
+    pub visibility: Option<Visibility>,
+}
+
+#[derive(Deserialize)]
 pub struct VoteRequest {
     pub direction: VoteDirection,
 }

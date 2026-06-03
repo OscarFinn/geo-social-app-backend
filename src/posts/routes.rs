@@ -13,15 +13,16 @@ use crate::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::{
     db::{
-        apply_vote, get_discovery_clusters, get_feed_changed, get_feed_posts,
+        apply_vote, edit_post, get_discovery_clusters, get_feed_changed, get_feed_posts,
         get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts, get_post_by_id,
-        get_post_stats, hard_delete_post, insert_post, remove_vote, restore_post,
+        get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         soft_delete_post, READABLE_RADIUS_M,
     },
     models::{
-        CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, FeedChangedQuery,
-        FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery, IdResponse, MapPost,
-        MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder, StatsQuery, VoteRequest,
+        CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
+        FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
+        IdResponse, MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder,
+        StatsQuery, VoteRequest,
     },
 };
 
@@ -45,8 +46,9 @@ pub fn routes() -> Router<AppState> {
         .route("/posts/feed/changed", get(feed_changed))
         .route("/posts/stats", get(stats))
         .route("/posts/discovery", get(discovery))
-        .route("/posts/{id}", get(get_post).delete(delete_post))
+        .route("/posts/{id}", get(get_post).delete(delete_post).patch(edit_post_handler))
         .route("/posts/{id}/vote", post(vote).delete(unvote))
+        .route("/posts/{id}/publish", post(publish_draft_handler))
         .route("/posts/{id}/restore", post(restore_post_handler))
         .route("/posts/{id}/permanent", delete(permanent_delete_post))
         .route("/me/posts", get(my_posts))
@@ -328,4 +330,23 @@ async fn my_drafts(
     auth: AuthUser,
 ) -> Result<Json<Vec<Post>>, AppError> {
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
+}
+
+async fn publish_draft_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<IdResponse>, AppError> {
+    let post_id = publish_draft(&state.pool, id, auth.user_id).await?;
+    Ok(Json(IdResponse { id: post_id }))
+}
+
+async fn edit_post_handler(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<EditPostRequest>,
+) -> Result<StatusCode, AppError> {
+    edit_post(&state.pool, id, auth.user_id, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
