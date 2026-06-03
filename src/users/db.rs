@@ -54,15 +54,23 @@ pub async fn search_users(
     if q.is_empty() {
         return Err(AppError::BadRequest("search query cannot be empty".into()));
     }
+    // Escape LIKE metacharacters (\ % _) so they match literally rather than as wildcards —
+    // e.g. a username containing '_' (common, Instagram-style) is matched as typed. Backslash is
+    // escaped first so the escapes added for % and _ aren't themselves re-escaped. Kept on ILIKE
+    // (not position()) so it stays upgradeable to a pg_trgm index — see MVP2_PLAN §4.5.
+    let pattern = format!(
+        "%{}%",
+        q.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_"),
+    );
     sqlx::query_as::<_, UserCard>(
         "SELECT id, username, display_name, avatar_url
          FROM users
-         WHERE (username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%')
+         WHERE (username ILIKE $1 OR display_name ILIKE $1)
            AND id <> $2
          ORDER BY username
          LIMIT $3",
     )
-    .bind(q)
+    .bind(pattern)
     .bind(caller_id)
     .bind(limit)
     .fetch_all(pool)
@@ -243,6 +251,17 @@ mod tests {
         let results = search_users(&pool, caller, "Wonder", 20).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].username, "xuser");
+    }
+
+    #[sqlx::test]
+    async fn search_treats_underscore_literally(pool: PgPool) {
+        let caller = seed_user(&pool).await;
+        seed_named(&pool, "a_b").await;
+        seed_named(&pool, "axb").await;
+        // Unescaped, '_' would match any char and return both; escaped, only the literal match.
+        let results = search_users(&pool, caller, "a_b", 20).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "a_b");
     }
 
     #[sqlx::test]
