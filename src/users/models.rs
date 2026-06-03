@@ -52,8 +52,15 @@ pub struct UserSearchQuery {
     pub q: String,
 }
 
+fn default_limit() -> u32 { 50 }
+fn default_offset() -> u32 { 0 }
+
 #[derive(Deserialize)]
 pub struct UserPostsQuery {
     pub lat: f64,
     pub lng: f64,
+    #[serde(default = "default_limit")]
+    pub limit: u32,
+    #[serde(default = "default_offset")]
+    pub offset: u32,
 }

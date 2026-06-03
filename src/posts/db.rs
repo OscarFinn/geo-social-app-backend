@@ -578,16 +578,20 @@ pub async fn get_my_posts(
 }
 
 /// Returns another user's published posts visible to and in range of the caller.
-/// When target == caller, geofence is skipped (author reads their own from anywhere).
+/// When target == caller, geofence is skipped (author reads their own from anywhere) by
+/// delegating to `get_my_posts` — the single source of truth shared with `GET /me/posts`, so the
+/// two endpoints can't diverge for the self case. Both branches honour `limit`/`offset`.
 pub async fn get_user_posts_in_range(
     pool: &PgPool,
     caller_id: Uuid,
     target_id: Uuid,
     lat: f64,
     lng: f64,
+    limit: u32,
+    offset: u32,
 ) -> Result<Vec<Post>, AppError> {
     if target_id == caller_id {
-        return get_my_posts(pool, caller_id, 50, 0).await;
+        return get_my_posts(pool, caller_id, limit, offset).await;
     }
 
     let mut qb = QueryBuilder::new("");
@@ -596,7 +600,10 @@ pub async fn get_user_posts_in_range(
     qb.push_bind(target_id);
     push_visibility_filter(&mut qb, caller_id);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
-    qb.push(" ORDER BY p.published_at DESC");
+    qb.push(" ORDER BY p.published_at DESC LIMIT ");
+    qb.push_bind(limit as i64);
+    qb.push(" OFFSET ");
+    qb.push_bind(offset as i64);
 
     Ok(qb.build_query_as().fetch_all(pool).await?)
 }
@@ -1129,7 +1136,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         insert_post(&pool, user_id, "mine", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
         // Pass coords far away — author still sees their own posts
-        let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0).await.unwrap();
+        let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 1);
     }
 
@@ -1139,7 +1146,7 @@ mod tests {
         let caller = seed_user_named(&pool, "caller").await;
         insert_post(&pool, author, "nearby", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
         // Caller at same location — should see the post
-        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG).await.unwrap();
+        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 1);
     }
 
@@ -1149,8 +1156,33 @@ mod tests {
         let caller = seed_user_named(&pool, "caller").await;
         insert_post(&pool, author, "far away", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
         // Caller at 0,0 — well outside 500m
-        let posts = get_user_posts_in_range(&pool, caller, author, 0.0, 0.0).await.unwrap();
+        let posts = get_user_posts_in_range(&pool, caller, author, 0.0, 0.0, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 0);
+    }
+
+    #[sqlx::test]
+    async fn user_posts_other_respects_limit_offset(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let caller = seed_user_named(&pool, "caller").await;
+        for i in 0..3 {
+            insert_post(&pool, author, &format!("p{i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        }
+        // Caller in range; count is deterministic regardless of tie ordering.
+        let page1 = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 2, 0).await.unwrap();
+        assert_eq!(page1.len(), 2);
+        let page2 = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 2, 2).await.unwrap();
+        assert_eq!(page2.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn user_posts_self_respects_limit_not_capped_at_50(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        for i in 0..3 {
+            insert_post(&pool, user_id, &format!("p{i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+        }
+        // Self branch forwards limit/offset to get_my_posts (no hardcoded 50 cap).
+        let posts = get_user_posts_in_range(&pool, user_id, user_id, 0.0, 0.0, 1, 0).await.unwrap();
+        assert_eq!(posts.len(), 1);
     }
 
     #[sqlx::test]
@@ -1158,7 +1190,7 @@ mod tests {
         let author = seed_user_named(&pool, "author").await;
         let caller = seed_user_named(&pool, "caller").await;
         insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
-        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG).await.unwrap();
+        let posts = get_user_posts_in_range(&pool, caller, author, LAT, LNG, 50, 0).await.unwrap();
         assert_eq!(posts.len(), 0);
     }
 

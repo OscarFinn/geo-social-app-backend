@@ -82,5 +82,7 @@ async fn user_posts(
     if params.lng < -180.0 || params.lng > 180.0 {
         return Err(AppError::BadRequest("lng must be between -180 and 180".into()));
     }
-    Ok(Json(get_user_posts_in_range(&state.pool, auth.user_id, id, params.lat, params.lng).await?))
+    Ok(Json(get_user_posts_in_range(
+        &state.pool, auth.user_id, id, params.lat, params.lng, params.limit, params.offset,
+    ).await?))
 }
