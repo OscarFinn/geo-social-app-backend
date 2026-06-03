@@ -3,6 +3,7 @@ pub mod comments;
 pub mod config;
 pub mod error;
 pub mod posts;
+pub mod social;
 pub mod state;
 pub mod users;
 
@@ -21,6 +22,7 @@ pub fn build_app(state: AppState) -> Router {
         .merge(posts::routes::routes())
         .merge(comments::routes::routes())
         .merge(users::routes::routes())
+        .merge(social::routes::routes())
         .layer(cors)
         .with_state(state)
 }
