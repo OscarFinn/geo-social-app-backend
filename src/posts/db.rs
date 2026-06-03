@@ -95,6 +95,36 @@ fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
     );
 }
 
+// ── Visibility check ──────────────────────────────────────────────────────────
+
+pub async fn post_visible_to(
+    executor: impl sqlx::PgExecutor<'_>,
+    post_id: Uuid,
+    caller_id: Uuid,
+) -> Result<bool, AppError> {
+    let visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM posts
+            WHERE id = $1
+              AND published_at IS NOT NULL
+              AND deleted_at IS NULL
+              AND (
+                visibility = 'public'
+                OR user_id = $2
+                OR (visibility = 'friends' AND EXISTS (
+                    SELECT 1 FROM friendships f
+                    WHERE f.user_id = $2 AND f.friend_id = posts.user_id
+                ))
+              )
+        )",
+    )
+    .bind(post_id)
+    .bind(caller_id)
+    .fetch_one(executor)
+    .await?;
+    Ok(visible)
+}
+
 // ── Insert ────────────────────────────────────────────────────────────────────
 
 pub async fn insert_post(
@@ -327,13 +357,7 @@ pub async fn apply_vote(
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
 
-    let published: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1 AND published_at IS NOT NULL AND deleted_at IS NULL)",
-    )
-    .bind(post_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !published {
+    if !post_visible_to(&mut *tx, post_id, user_id).await? {
         return Err(AppError::NotFound);
     }
 
@@ -375,13 +399,7 @@ pub async fn apply_vote(
 pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
 
-    let published: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1 AND published_at IS NOT NULL AND deleted_at IS NULL)",
-    )
-    .bind(post_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !published {
+    if !post_visible_to(&mut *tx, post_id, user_id).await? {
         return Err(AppError::NotFound);
     }
 
@@ -733,6 +751,12 @@ mod tests {
              RETURNING id",
         )
         .fetch_one(pool).await.unwrap().get("id")
+    }
+
+    async fn seed_friendship(pool: &PgPool, user_a: Uuid, user_b: Uuid) {
+        sqlx::query("INSERT INTO friendships (user_id, friend_id) VALUES ($1, $2), ($2, $1)")
+            .bind(user_a).bind(user_b)
+            .execute(pool).await.unwrap();
     }
 
     async fn seed_user_named(pool: &PgPool, name: &str) -> Uuid {
@@ -1378,5 +1402,39 @@ mod tests {
         let post_id = insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
         let err = remove_vote(&pool, post_id, user_id).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn vote_on_private_post_of_other_user_returns_not_found(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let voter  = seed_user_named(&pool, "voter").await;
+        let post_id = insert_post(&pool, author, "private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+        let err = apply_vote(&pool, post_id, voter, "up").await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn vote_on_friends_only_post_without_friendship_returns_not_found(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let voter  = seed_user_named(&pool, "voter").await;
+        let post_id = insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+        let err = apply_vote(&pool, post_id, voter, "up").await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn vote_on_friends_only_post_with_friendship_succeeds(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let voter  = seed_user_named(&pool, "voter").await;
+        let post_id = insert_post(&pool, author, "friends only", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+        seed_friendship(&pool, author, voter).await;
+        apply_vote(&pool, post_id, voter, "up").await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn vote_on_own_private_post_succeeds(pool: PgPool) {
+        let user_id = seed_user(&pool).await;
+        let post_id = insert_post(&pool, user_id, "my private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+        apply_vote(&pool, post_id, user_id, "up").await.unwrap();
     }
 }

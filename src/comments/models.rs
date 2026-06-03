@@ -8,7 +8,7 @@ pub struct CreateCommentRequest {
     pub body: String,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Comment {
     pub id: Uuid,
     pub post_id: Uuid,

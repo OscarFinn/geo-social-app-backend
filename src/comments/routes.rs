@@ -24,10 +24,10 @@ pub fn routes() -> Router<AppState> {
 
 async fn list_comments(
     State(state): State<AppState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(post_id): Path<Uuid>,
 ) -> Result<Json<Vec<Comment>>, AppError> {
-    let comments = get_comments_for_post(&state.pool, post_id).await?;
+    let comments = get_comments_for_post(&state.pool, post_id, auth.user_id).await?;
     Ok(Json(comments))
 }
 
