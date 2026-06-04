@@ -4,7 +4,14 @@ Performance baselines and optimisation experiments for the backend hot paths. Ea
 is one markdown note (copy `TEMPLATE.md`) recording the plan, latencies, the **single** change
 made, and the result.
 
-Hot paths tracked: **feed**, **map**, **discovery**, **single post**, **stats**, **vote write**.
+Hot paths tracked: post reads (**feed**, **map**, **discovery**, **single post**, **stats**,
+**comments**), profile/social reads (**/me**, **profile**, **user-posts**, **search**, **friends**,
+**friend-requests**, **drafts**), and the **vote write**.
+
+`bench.sh` runs the whole suite in one shot (fixed request count by default — set `DURATION=…` for
+time-bounded mode when chasing a specific path). The discovery concurrency sweep lives separately in
+`discovery-sweep.sh`. The manual `oha` recipes below are for one-off `EXPLAIN`/baseline work on a
+single path.
 
 ---
 
@@ -141,5 +148,7 @@ Keep `--release` consistent across before/after (debug vs release skews everythi
 ---
 
 ## Files
+- `bench.sh` — one-shot baseline across every endpoint above; writes to `results/<stamp>/`.
+- `discovery-sweep.sh` — discovery-only concurrency sweep (c=1/4/20 by default).
 - `TEMPLATE.md` — copy per experiment.
 - `<path>-<name>.md` — one per experiment (e.g. `feed-baseline.md`, `feed-lateral-join.md`).

@@ -163,6 +163,9 @@ struct User {
     id: Uuid,
     username: String,
     email: String,
+    display_name: Option<String>,
+    bio: Option<String>,
+    avatar_url: Option<String>,
     anchor_idx: usize,
     created_at: DateTime<Utc>,
 }
@@ -203,18 +206,66 @@ struct Friendship {
     created_at: DateTime<Utc>,
 }
 
+struct FriendRequest {
+    id: Uuid,
+    requester_id: Uuid,
+    addressee_id: Uuid,
+    created_at: DateTime<Utc>,
+}
+
 // ── Generation ────────────────────────────────────────────────────────────────
+
+// Pools for realistic-looking profile fields so /users/{id} and /users/search exercise the
+// display_name path, not just usernames.
+const FIRST_NAMES: &[&str] = &[
+    "Alex", "Sam", "Jordan", "Taylor", "Casey", "Riley", "Morgan", "Jamie", "Avery", "Quinn",
+    "Charlie", "Skyler", "Devon", "Reese", "Drew", "Cameron", "Emerson", "Harper", "Rowan", "Sage",
+];
+const LAST_NAMES: &[&str] = &[
+    "Smith", "Jones", "Garcia", "Nguyen", "Patel", "Kim", "Muller", "Rossi", "Silva", "Khan",
+    "Walker", "Hayes", "Brooks", "Reed", "Foster", "Bennett", "Murphy", "Sullivan", "Ellis", "Ward",
+];
+const BIOS: &[&str] = &[
+    "Local explorer and coffee enthusiast.",
+    "Here for the neighbourhood gossip.",
+    "Posting whatever I stumble across.",
+    "Photographer, sometimes.",
+    "Just passing through.",
+    "Dog walker. Knows every park bench.",
+    "Always looking for the next good spot.",
+    "Hyper-local, hyper-curious.",
+];
+
+// Low-index users guaranteed a few incoming + outgoing friend requests, so the bench user
+// (user0) always has non-empty /me/friend-requests lists.
+const GUARANTEED_REQ_USERS: usize = 16;
 
 fn generate_users(cfg: &Config, rng: &mut StdRng) -> Vec<User> {
     let now = Utc::now();
     (0..cfg.users)
-        .map(|i| User {
-            id: Uuid::new_v4(),
-            username: format!("user{i}"),
-            email: format!("user{i}@example.com"),
-            anchor_idx: rng.gen_range(0..ANCHORS.len()),
-            // Random created_at within last 3 years (unused field but realistic)
-            created_at: now - Duration::seconds(rng.gen_range(0..3 * 365 * 86400)),
+        .map(|i| {
+            let display_name = (rng.r#gen::<f64>() < 0.70).then(|| {
+                format!(
+                    "{} {}",
+                    FIRST_NAMES[rng.gen_range(0..FIRST_NAMES.len())],
+                    LAST_NAMES[rng.gen_range(0..LAST_NAMES.len())]
+                )
+            });
+            let bio =
+                (rng.r#gen::<f64>() < 0.40).then(|| BIOS[rng.gen_range(0..BIOS.len())].to_string());
+            let avatar_url = (rng.r#gen::<f64>() < 0.30)
+                .then(|| format!("https://picsum.photos/seed/av{i}/200/200"));
+            User {
+                id: Uuid::new_v4(),
+                username: format!("user{i}"),
+                email: format!("user{i}@example.com"),
+                display_name,
+                bio,
+                avatar_url,
+                anchor_idx: rng.gen_range(0..ANCHORS.len()),
+                // Random created_at within last 3 years (unused field but realistic)
+                created_at: now - Duration::seconds(rng.gen_range(0..3 * 365 * 86400)),
+            }
         })
         .collect()
 }
@@ -431,6 +482,71 @@ fn generate_friendships(rng: &mut StdRng, users: &[User]) -> Vec<Friendship> {
     friendships
 }
 
+// Append a pending request i→j, unless they are the same user, already friends (either
+// direction), or a request already exists for the pair (either direction — a reverse request
+// would auto-accept in the app, so we never emit both).
+fn push_request(
+    rng: &mut StdRng,
+    now: DateTime<Utc>,
+    users: &[User],
+    friends: &HashSet<(Uuid, Uuid)>,
+    seen: &mut HashSet<(usize, usize)>,
+    requests: &mut Vec<FriendRequest>,
+    i: usize,
+    j: usize,
+) {
+    if i == j || friends.contains(&(users[i].id, users[j].id)) {
+        return;
+    }
+    let undirected = if i < j { (i, j) } else { (j, i) };
+    if !seen.insert(undirected) {
+        return;
+    }
+    requests.push(FriendRequest {
+        id: Uuid::new_v4(),
+        requester_id: users[i].id,
+        addressee_id: users[j].id,
+        created_at: now - Duration::seconds(rng.gen_range(0..30 * 86400)),
+    });
+}
+
+fn generate_friend_requests(
+    rng: &mut StdRng,
+    users: &[User],
+    friendships: &[Friendship],
+) -> Vec<FriendRequest> {
+    let now = Utc::now();
+
+    // Directed friendship edges (both directions are already present in `friendships`).
+    let friends: HashSet<(Uuid, Uuid)> =
+        friendships.iter().map(|f| (f.user_id, f.friend_id)).collect();
+
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut requests = Vec::new();
+
+    // Guarantee coverage for the low-index bench users: a few outgoing + incoming each.
+    let guaranteed = GUARANTEED_REQ_USERS.min(users.len());
+    for i in 0..guaranteed {
+        for _ in 0..3 {
+            let out = rng.gen_range(0..users.len());
+            push_request(rng, now, users, &friends, &mut seen, &mut requests, i, out);
+            let incoming = rng.gen_range(0..users.len());
+            push_request(rng, now, users, &friends, &mut seen, &mut requests, incoming, i);
+        }
+    }
+
+    // General population: each user has a skewed-small number of outstanding requests.
+    for i in 0..users.len() {
+        let n = skewed_count(rng, 1.5, 8);
+        for _ in 0..n {
+            let j = rng.gen_range(0..users.len());
+            push_request(rng, now, users, &friends, &mut seen, &mut requests, i, j);
+        }
+    }
+
+    requests
+}
+
 // ── COPY serialisers ─────────────────────────────────────────────────────────
 
 fn users_copy_row(buf: &mut String, u: &User, password_hash: &str) {
@@ -438,9 +554,9 @@ fn users_copy_row(buf: &mut String, u: &User, password_hash: &str) {
     col_str(buf, &u.username);
     col_str(buf, &u.email);
     col_str(buf, password_hash);
-    col_null(buf); // display_name
-    col_null(buf); // bio
-    col_null(buf); // avatar_url
+    col_opt_str(buf, u.display_name.as_deref());
+    col_opt_str(buf, u.bio.as_deref());
+    col_opt_str(buf, u.avatar_url.as_deref());
     col_ts(buf, u.created_at);
     end_row(buf);
 }
@@ -483,6 +599,14 @@ fn friendships_copy_row(buf: &mut String, f: &Friendship) {
     col_str(buf, &f.user_id.to_string());
     col_str(buf, &f.friend_id.to_string());
     col_ts(buf, f.created_at);
+    end_row(buf);
+}
+
+fn friend_requests_copy_row(buf: &mut String, r: &FriendRequest) {
+    col_str(buf, &r.id.to_string());
+    col_str(buf, &r.requester_id.to_string());
+    col_str(buf, &r.addressee_id.to_string());
+    col_ts(buf, r.created_at);
     end_row(buf);
 }
 
@@ -577,6 +701,11 @@ async fn main() -> anyhow::Result<()> {
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let friendships = generate_friendships(&mut rng, &users);
     println!("{} rows ({} pairs) done", friendships.len(), friendships.len() / 2);
+
+    print!("Generating friend requests... ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let friend_requests = generate_friend_requests(&mut rng, &users, &friendships);
+    println!("{} done", friend_requests.len());
 
     // ── Truncate ─────────────────────────────────────────────────────────────
     if cfg.truncate {
@@ -679,6 +808,19 @@ async fn main() -> anyhow::Result<()> {
         "COPY friendships (user_id, friend_id, created_at) FROM STDIN WITH (FORMAT text)",
         &friendships,
         |buf, f| friendships_copy_row(buf, f),
+    )
+    .await?;
+    println!("done ({:.1}s)", t.elapsed().as_secs_f32());
+
+    // ── COPY friend_requests ─────────────────────────────────────────────────
+    print!("COPY friend_requests... ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let t = Instant::now();
+    copy_table(
+        &mut conn,
+        "COPY friend_requests (id, requester_id, addressee_id, created_at) FROM STDIN WITH (FORMAT text)",
+        &friend_requests,
+        |buf, r| friend_requests_copy_row(buf, r),
     )
     .await?;
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());
