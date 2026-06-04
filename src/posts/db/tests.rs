@@ -710,3 +710,336 @@ async fn vote_on_own_private_post_succeeds(pool: PgPool) {
     let post_id = insert_post(&pool, user_id, "my private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
     apply_vote(&pool, post_id, user_id, "up").await.unwrap();
 }
+
+// ── stamp split helpers ───────────────────────────────────────────────────
+
+const PAST: &str = "2020-01-01T00:00:00Z";
+
+async fn get_engagement_at(pool: &PgPool, post_id: Uuid) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT engagement_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(pool).await.unwrap()
+}
+
+async fn get_access_at(pool: &PgPool, post_id: Uuid) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT access_at FROM posts WHERE id = $1")
+        .bind(post_id).fetch_one(pool).await.unwrap()
+}
+
+async fn backdate_engagement_at(pool: &PgPool, post_id: Uuid) {
+    sqlx::query("UPDATE posts SET engagement_at = $1 WHERE id = $2")
+        .bind(ts(PAST)).bind(post_id).execute(pool).await.unwrap();
+}
+
+async fn backdate_access_at(pool: &PgPool, post_id: Uuid) {
+    sqlx::query("UPDATE posts SET access_at = $1 WHERE id = $2")
+        .bind(ts(PAST)).bind(post_id).execute(pool).await.unwrap();
+}
+
+// ── stamp split — engagement_at ───────────────────────────────────────────
+
+#[sqlx::test]
+async fn engagement_at_bumped_on_vote(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    assert!(get_engagement_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_bumped_on_unvote(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    remove_vote(&pool, post_id, user_id).await.unwrap();
+    assert!(get_engagement_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_bumped_on_comment_add(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    crate::comments::db::insert_comment(&pool, post_id, user_id, "hi").await.unwrap();
+    assert!(get_engagement_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_bumped_on_comment_delete(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let comment_id = crate::comments::db::insert_comment(&pool, post_id, user_id, "hi").await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    crate::comments::db::delete_comment(&pool, comment_id, user_id).await.unwrap();
+    assert!(get_engagement_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_not_bumped_on_publish(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    publish_draft(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(get_engagement_at(&pool, post_id).await, ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_not_bumped_on_soft_delete(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(get_engagement_at(&pool, post_id).await, ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_not_bumped_on_restore(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    restore_post(&pool, post_id, user_id).await.unwrap();
+    assert_eq!(get_engagement_at(&pool, post_id).await, ts(PAST));
+}
+
+#[sqlx::test]
+async fn engagement_at_not_bumped_on_visibility_change(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    edit_post(&pool, post_id, user_id, &EditPostRequest { body: None, visibility: Some(Visibility::Friends) }).await.unwrap();
+    assert_eq!(get_engagement_at(&pool, post_id).await, ts(PAST));
+}
+
+// ── stamp split — access_at ───────────────────────────────────────────────
+
+#[sqlx::test]
+async fn access_at_bumped_on_publish(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    publish_draft(&pool, post_id, user_id).await.unwrap();
+    assert!(get_access_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_bumped_on_soft_delete(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    assert!(get_access_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_bumped_on_restore(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    restore_post(&pool, post_id, user_id).await.unwrap();
+    assert!(get_access_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_bumped_on_visibility_change(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    edit_post(&pool, post_id, user_id, &EditPostRequest { body: None, visibility: Some(Visibility::Friends) }).await.unwrap();
+    assert!(get_access_at(&pool, post_id).await > ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_not_bumped_on_vote(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    assert_eq!(get_access_at(&pool, post_id).await, ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_not_bumped_on_comment_add(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    crate::comments::db::insert_comment(&pool, post_id, user_id, "hi").await.unwrap();
+    assert_eq!(get_access_at(&pool, post_id).await, ts(PAST));
+}
+
+#[sqlx::test]
+async fn access_at_not_bumped_on_body_edit(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "x", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    edit_post(&pool, post_id, user_id, &EditPostRequest { body: Some("updated".into()), visibility: None }).await.unwrap();
+    assert_eq!(get_access_at(&pool, post_id).await, ts(PAST));
+}
+
+// ── /posts/points (full mode) ─────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_post_points_full_returns_in_range(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "here", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, user_id).await.unwrap();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].id, post_id);
+}
+
+#[sqlx::test]
+async fn get_post_points_full_excludes_out_of_range(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "far", 0.0, 0.0, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, user_id).await.unwrap();
+    assert!(points.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_full_excludes_draft(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, user_id).await.unwrap();
+    assert!(points.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_full_excludes_soft_deleted(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "gone", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, user_id).await.unwrap();
+    assert!(points.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_full_excludes_private_of_other(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    insert_post(&pool, author, "secret", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, caller).await.unwrap();
+    assert!(points.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_full_friends_only_filter(pool: PgPool) {
+    let caller = seed_user_named(&pool, "caller").await;
+    let friend = seed_user_named(&pool, "friend").await;
+    let stranger = seed_user_named(&pool, "stranger").await;
+    seed_friendship(&pool, caller, friend).await;
+    let friend_post = insert_post(&pool, friend, "friend", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(&pool, stranger, "stranger", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), true, caller).await.unwrap();
+    assert_eq!(points.len(), 1);
+    assert_eq!(points[0].id, friend_post);
+}
+
+#[sqlx::test]
+async fn get_post_points_full_own_post_out_of_range_excluded(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    // Own post at 0,0 — strict geofence applies here unlike /posts/feed
+    insert_post(&pool, user_id, "mine far away", 0.0, 0.0, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (points, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, user_id).await.unwrap();
+    assert!(points.is_empty());
+}
+
+// ── /posts/points/changed (delta mode) ───────────────────────────────────
+
+#[sqlx::test]
+async fn get_post_points_delta_crescent_upsert(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "here", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // since = PAST, prev position = 0,0 (post not in prev disc)
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, 0.0, 0.0, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert_eq!(upserts.len(), 1);
+    assert_eq!(upserts[0].id, post_id);
+    assert!(removed_ids.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_published_since_upsert(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "new", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    // Publish after backdating so access_at > since
+    backdate_access_at(&pool, post_id).await;
+    publish_draft(&pool, post_id, user_id).await.unwrap();
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert!(upserts.iter().any(|p| p.id == post_id));
+    assert!(removed_ids.is_empty());
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_vote_not_in_delta(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "voted", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // Backdate access_at so this post doesn't appear as an access change
+    backdate_access_at(&pool, post_id).await;
+    // Vote (bumps engagement_at, NOT access_at)
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert!(!upserts.iter().any(|p| p.id == post_id));
+    assert!(!removed_ids.contains(&post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_soft_deleted_removed(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "bye", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert!(removed_ids.contains(&post_id));
+    assert!(!upserts.iter().any(|p| p.id == post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_visibility_change_removed(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    let post_id = insert_post(&pool, author, "was public", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    // Author makes it private — caller can no longer see it
+    edit_post(&pool, post_id, author, &EditPostRequest { body: None, visibility: Some(Visibility::Private) }).await.unwrap();
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, caller,
+    ).await.unwrap();
+    assert!(removed_ids.contains(&post_id));
+    assert!(!upserts.iter().any(|p| p.id == post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_restored_upsert(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "back", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    restore_post(&pool, post_id, user_id).await.unwrap();
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert!(upserts.iter().any(|p| p.id == post_id));
+    assert!(!removed_ids.contains(&post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_delta_out_of_range_not_in_removed(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "far", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await;
+    // Caller moves away — post now out of range, but access_at unchanged, so client drops locally
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, 0.0, 0.0, LAT, LNG, ts(PAST), &no_filter(), false, user_id,
+    ).await.unwrap();
+    assert!(!removed_ids.contains(&post_id));
+    assert!(!upserts.iter().any(|p| p.id == post_id));
+}
