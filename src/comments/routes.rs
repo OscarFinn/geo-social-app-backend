@@ -1,10 +1,10 @@
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get},
-    Json, Router,
+    Json,
 };
 use uuid::Uuid;
+use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::middleware::AuthUser,
     common::IdResponse,
@@ -16,12 +16,24 @@ use super::{
     models::{Comment, CreateCommentRequest},
 };
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/posts/{id}/comments", get(list_comments).post(create_comment))
-        .route("/comments/{id}", delete(delete_comment_handler))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_comments, create_comment))
+        .routes(routes!(delete_comment_handler))
 }
 
+/// List all comments on a post. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/{id}/comments",
+    tag = "Comments",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 200, description = "Comment list", body = Vec<Comment>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Post not found"),
+    )
+)]
 async fn list_comments(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -31,6 +43,19 @@ async fn list_comments(
     Ok(Json(comments))
 }
 
+/// Add a comment to a post. Requires bearer token.
+#[utoipa::path(
+    post,
+    path = "/posts/{id}/comments",
+    tag = "Comments",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    request_body = CreateCommentRequest,
+    responses(
+        (status = 200, description = "Comment created", body = IdResponse),
+        (status = 400, description = "Invalid input"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn create_comment(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -47,6 +72,19 @@ async fn create_comment(
     Ok(Json(IdResponse { id: comment_id }))
 }
 
+/// Delete a comment. Requires bearer token; caller must own the comment.
+#[utoipa::path(
+    delete,
+    path = "/comments/{id}",
+    tag = "Comments",
+    params(("id" = Uuid, Path, description = "Comment ID")),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn delete_comment_handler(
     State(state): State<AppState>,
     auth: AuthUser,

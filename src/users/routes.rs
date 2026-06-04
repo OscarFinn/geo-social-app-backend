@@ -1,9 +1,9 @@
 use axum::{
     extract::{Path, Query, State},
-    routing::get,
-    Json, Router,
+    Json,
 };
 use uuid::Uuid;
+use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::middleware::AuthUser,
     common::validate_coords,
@@ -16,14 +16,24 @@ use super::{
     models::{MeProfile, UpdateMeRequest, UserCard, UserPostsQuery, UserProfile, UserSearchQuery},
 };
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/me", get(me).patch(patch_me))
-        .route("/users/search", get(search))
-        .route("/users/{id}", get(profile))
-        .route("/users/{id}/posts", get(user_posts))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(me, patch_me))
+        .routes(routes!(search))
+        .routes(routes!(profile))
+        .routes(routes!(user_posts))
 }
 
+/// Get the authenticated user's own profile. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/me",
+    tag = "Users",
+    responses(
+        (status = 200, description = "Own profile", body = MeProfile),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn me(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -31,6 +41,18 @@ async fn me(
     Ok(Json(get_me(&state.pool, auth.user_id).await?))
 }
 
+/// Update the authenticated user's profile fields. Requires bearer token.
+#[utoipa::path(
+    patch,
+    path = "/me",
+    tag = "Users",
+    request_body = UpdateMeRequest,
+    responses(
+        (status = 200, description = "Updated profile", body = MeProfile),
+        (status = 400, description = "Invalid input"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn patch_me(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -55,6 +77,17 @@ async fn patch_me(
     Ok(Json(update_me(&state.pool, auth.user_id, &body).await?))
 }
 
+/// Search users by username prefix. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/users/search",
+    tag = "Users",
+    params(UserSearchQuery),
+    responses(
+        (status = 200, description = "Matching users (max 20)", body = Vec<UserCard>),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn search(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -63,6 +96,18 @@ async fn search(
     Ok(Json(search_users(&state.pool, auth.user_id, &params.q, 20).await?))
 }
 
+/// Get another user's public profile. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/users/{id}",
+    tag = "Users",
+    params(("id" = Uuid, Path, description = "User ID")),
+    responses(
+        (status = 200, description = "User profile", body = UserProfile),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "User not found"),
+    )
+)]
 async fn profile(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -71,6 +116,20 @@ async fn profile(
     Ok(Json(get_user_profile(&state.pool, auth.user_id, id).await?))
 }
 
+/// List a user's posts visible to the caller within 500 m of the caller's position. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/users/{id}/posts",
+    tag = "Users",
+    params(
+        ("id" = Uuid, Path, description = "User ID"),
+        UserPostsQuery,
+    ),
+    responses(
+        (status = 200, description = "Visible posts", body = Vec<Post>),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn user_posts(
     State(state): State<AppState>,
     auth: AuthUser,

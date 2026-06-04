@@ -1,10 +1,10 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{delete, get, post},
-    Json, Router,
+    Json,
 };
 use uuid::Uuid;
+use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::middleware::AuthUser,
     common::{validate_coords, IdResponse},
@@ -40,22 +40,22 @@ fn decode_cursor(s: &str) -> Result<FeedCursor, AppError> {
         .map_err(|_| AppError::BadRequest("invalid cursor".into()))
 }
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/posts", post(create_post))
-        .route("/posts/map", get(map_posts))
-        .route("/posts/feed", get(feed))
-        .route("/posts/feed/changed", get(feed_changed))
-        .route("/posts/stats", get(stats))
-        .route("/posts/discovery", get(discovery))
-        .route("/posts/{id}", get(get_post).delete(delete_post_handler).patch(edit_post_handler))
-        .route("/posts/{id}/vote", post(vote).delete(unvote))
-        .route("/posts/{id}/publish", post(publish_draft_handler))
-        .route("/posts/{id}/restore", post(restore_post_handler))
-        .route("/posts/{id}/permanent", delete(permanent_delete_post))
-        .route("/me/posts", get(my_posts))
-        .route("/me/posts/deleted", get(my_deleted_posts))
-        .route("/me/drafts", get(my_drafts))
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(create_post))
+        .routes(routes!(map_posts))
+        .routes(routes!(feed))
+        .routes(routes!(feed_changed))
+        .routes(routes!(stats))
+        .routes(routes!(discovery))
+        .routes(routes!(get_post, delete_post_handler, edit_post_handler))
+        .routes(routes!(vote, unvote))
+        .routes(routes!(publish_draft_handler))
+        .routes(routes!(restore_post_handler))
+        .routes(routes!(permanent_delete_post))
+        .routes(routes!(my_posts))
+        .routes(routes!(my_deleted_posts))
+        .routes(routes!(my_drafts))
 }
 
 
@@ -81,7 +81,18 @@ fn build_filter(
     Ok(PostFilter { from, to, months })
 }
 
-
+/// Create a new post (or save as draft). Requires bearer token.
+#[utoipa::path(
+    post,
+    path = "/posts",
+    tag = "Posts",
+    request_body = CreatePostRequest,
+    responses(
+        (status = 200, description = "Post created", body = IdResponse),
+        (status = 400, description = "Invalid input"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn create_post(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -109,6 +120,18 @@ async fn create_post(
     Ok(Json(IdResponse { id: post_id }))
 }
 
+/// Map tiles — post counts and top post per H3 cell within the viewport. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/map",
+    tag = "Posts",
+    params(MapQuery),
+    responses(
+        (status = 200, description = "Map tiles", body = Vec<MapPost>),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn map_posts(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -135,6 +158,18 @@ async fn map_posts(
     Ok(Json(posts))
 }
 
+/// Paginated post feed for a single H3 cell within 500 m. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/feed",
+    tag = "Posts",
+    params(FeedQuery),
+    responses(
+        (status = 200, description = "Feed page", body = FeedResponse),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn feed(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -187,6 +222,18 @@ async fn feed(
     Ok(Json(FeedResponse { posts, next_cursor }))
 }
 
+/// Discovery clusters — aggregate public + friend post counts per H3 cell (500 m–5 km). Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/discovery",
+    tag = "Discovery",
+    params(DiscoveryQuery),
+    responses(
+        (status = 200, description = "Cluster list", body = Vec<DiscoveryCluster>),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn discovery(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -198,6 +245,18 @@ async fn discovery(
     Ok(Json(clusters))
 }
 
+/// Bulk engagement stats for a set of posts (votes, comment counts). Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/stats",
+    tag = "Posts",
+    params(StatsQuery),
+    responses(
+        (status = 200, description = "Stats per post", body = Vec<PostStats>),
+        (status = 400, description = "Invalid post IDs"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn stats(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -211,6 +270,18 @@ async fn stats(
     Ok(Json(result))
 }
 
+/// Check whether the feed has changed since a given timestamp. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/feed/changed",
+    tag = "Posts",
+    params(FeedChangedQuery),
+    responses(
+        (status = 200, description = "Change summary", body = FeedChangedResult),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
 async fn feed_changed(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -229,6 +300,22 @@ async fn feed_changed(
     Ok(Json(result))
 }
 
+/// Get a single post by ID (caller must be within 500 m, or be the author). Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/{id}",
+    tag = "Posts",
+    params(
+        ("id" = Uuid, Path, description = "Post ID"),
+        GetPostQuery,
+    ),
+    responses(
+        (status = 200, description = "Post", body = Post),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Outside readable radius"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn get_post(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -246,6 +333,19 @@ async fn get_post(
     Ok(Json(post))
 }
 
+/// Soft-delete a post (recoverable within 30 days). Requires bearer token; caller must own the post.
+#[utoipa::path(
+    delete,
+    path = "/posts/{id}",
+    tag = "Posts",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 204, description = "Soft-deleted"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn delete_post_handler(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -255,24 +355,43 @@ async fn delete_post_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn restore_post_handler(
+/// Edit a post's body or visibility. Requires bearer token; caller must own the post.
+#[utoipa::path(
+    patch,
+    path = "/posts/{id}",
+    tag = "Posts",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    request_body = EditPostRequest,
+    responses(
+        (status = 204, description = "Updated"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
+async fn edit_post_handler(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
+    Json(body): Json<EditPostRequest>,
 ) -> Result<StatusCode, AppError> {
-    restore_post(&state.pool, id, auth.user_id).await?;
+    edit_post(&state.pool, id, auth.user_id, &body).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn permanent_delete_post(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Path(id): Path<Uuid>,
-) -> Result<StatusCode, AppError> {
-    hard_delete_post(&state.pool, id, auth.user_id).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
+/// Cast an up or down vote on a post. Requires bearer token.
+#[utoipa::path(
+    post,
+    path = "/posts/{id}/vote",
+    tag = "Votes",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    request_body = VoteRequest,
+    responses(
+        (status = 204, description = "Vote recorded"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn vote(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -283,6 +402,18 @@ async fn vote(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Remove the caller's vote from a post. Requires bearer token.
+#[utoipa::path(
+    delete,
+    path = "/posts/{id}/vote",
+    tag = "Votes",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 204, description = "Vote removed"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn unvote(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -292,30 +423,63 @@ async fn unvote(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn my_posts(
+/// Restore a soft-deleted post within the 30-day window. Requires bearer token; caller must own the post.
+#[utoipa::path(
+    post,
+    path = "/posts/{id}/restore",
+    tag = "Posts",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 204, description = "Restored"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
+async fn restore_post_handler(
     State(state): State<AppState>,
     auth: AuthUser,
-    Query(params): Query<MyPostsQuery>,
-) -> Result<Json<Vec<Post>>, AppError> {
-    let posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
-    Ok(Json(posts))
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    restore_post(&state.pool, id, auth.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn my_deleted_posts(
+/// Permanently delete a post (irreversible). Requires bearer token; caller must own the post.
+#[utoipa::path(
+    delete,
+    path = "/posts/{id}/permanent",
+    tag = "Posts",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 204, description = "Permanently deleted"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
+async fn permanent_delete_post(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<Vec<DeletedPostSummary>>, AppError> {
-    let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
-    Ok(Json(posts))
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    hard_delete_post(&state.pool, id, auth.user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn my_drafts(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> Result<Json<Vec<Post>>, AppError> {
-    Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
-}
-
+/// Publish a draft post, making it live. Requires bearer token; caller must own the post.
+#[utoipa::path(
+    post,
+    path = "/posts/{id}/publish",
+    tag = "Posts",
+    params(("id" = Uuid, Path, description = "Post ID")),
+    responses(
+        (status = 200, description = "Published", body = IdResponse),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Not found"),
+    )
+)]
 async fn publish_draft_handler(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -325,12 +489,57 @@ async fn publish_draft_handler(
     Ok(Json(IdResponse { id: post_id }))
 }
 
-async fn edit_post_handler(
+/// List the caller's own published posts. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/me/posts",
+    tag = "Posts",
+    params(MyPostsQuery),
+    responses(
+        (status = 200, description = "Own posts", body = Vec<Post>),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn my_posts(
     State(state): State<AppState>,
     auth: AuthUser,
-    Path(id): Path<Uuid>,
-    Json(body): Json<EditPostRequest>,
-) -> Result<StatusCode, AppError> {
-    edit_post(&state.pool, id, auth.user_id, &body).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Query(params): Query<MyPostsQuery>,
+) -> Result<Json<Vec<Post>>, AppError> {
+    let posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
+    Ok(Json(posts))
+}
+
+/// List the caller's soft-deleted posts still within the restore window. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/me/posts/deleted",
+    tag = "Posts",
+    responses(
+        (status = 200, description = "Deleted post summaries", body = Vec<DeletedPostSummary>),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn my_deleted_posts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<DeletedPostSummary>>, AppError> {
+    let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
+    Ok(Json(posts))
+}
+
+/// List the caller's draft posts. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/me/drafts",
+    tag = "Posts",
+    responses(
+        (status = 200, description = "Draft posts", body = Vec<Post>),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn my_drafts(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<Post>>, AppError> {
+    Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
 }

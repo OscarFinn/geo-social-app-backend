@@ -1,8 +1,9 @@
 use serde::Serialize;
 use uuid::Uuid;
+use utoipa::ToSchema;
 use crate::error::AppError;
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct IdResponse {
     pub id: Uuid,
 }

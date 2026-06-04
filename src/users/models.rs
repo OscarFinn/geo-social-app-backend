@@ -1,10 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use utoipa::{IntoParams, ToSchema};
 use crate::social::models::Relationship;
 
 /// Minimal identity projection — search results, friends list, request lists.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct UserCard {
     pub id: Uuid,
     pub username: String,
@@ -13,7 +14,7 @@ pub struct UserCard {
 }
 
 /// The caller's own profile.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct MeProfile {
     pub id: Uuid,
     pub username: String,
@@ -27,7 +28,7 @@ pub struct MeProfile {
 }
 
 /// Another user's profile as seen by the caller.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct UserProfile {
     pub id: Uuid,
     pub username: String,
@@ -40,14 +41,14 @@ pub struct UserProfile {
     pub relationship: Relationship,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct UpdateMeRequest {
     pub display_name: Option<String>,
     pub bio: Option<String>,
     pub avatar_url: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct UserSearchQuery {
     pub q: String,
 }
@@ -55,7 +56,7 @@ pub struct UserSearchQuery {
 fn default_limit() -> u32 { 50 }
 fn default_offset() -> u32 { 0 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct UserPostsQuery {
     pub lat: f64,
     pub lng: f64,

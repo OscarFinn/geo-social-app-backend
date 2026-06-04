@@ -1,12 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use utoipa::{IntoParams, ToSchema};
 
 fn default_limit() -> u32 { 50 }
 fn default_offset() -> u32 { 0 }
 
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "post_type", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum PostType {
@@ -15,7 +16,7 @@ pub enum PostType {
     TextOnly,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, sqlx::Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "visibility", rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum Visibility {
@@ -27,7 +28,7 @@ pub enum Visibility {
 fn default_public() -> Visibility { Visibility::Public }
 
 /// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct Post {
     pub id: Uuid,
     pub user_id: Uuid,
@@ -50,7 +51,7 @@ pub struct Post {
 }
 
 /// Slim map tile — one per hex, returned by /posts/map.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 pub struct MapPost {
     pub cell_id: String,
     /// Not returned by the query — set by the caller after fetching.
@@ -62,7 +63,7 @@ pub struct MapPost {
 }
 
 /// Aggregate cluster — returned by /posts/discovery.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 pub struct DiscoveryCluster {
     pub cell_id: String,
     pub post_count: i64,
@@ -70,7 +71,7 @@ pub struct DiscoveryCluster {
 }
 
 /// Engagement stats only — returned by /posts/stats for incremental refresh.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct PostStats {
     pub post_id: Uuid,
     pub upvotes: i32,
@@ -80,7 +81,7 @@ pub struct PostStats {
 }
 
 /// Slim deleted-post entry — returned by /me/posts/deleted.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 pub struct DeletedPostSummary {
     pub id: Uuid,
     pub preview: String,
@@ -90,7 +91,7 @@ pub struct DeletedPostSummary {
 }
 
 /// Paginated feed response.
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct FeedResponse {
     pub posts: Vec<Post>,
     pub next_cursor: Option<String>,
@@ -108,7 +109,7 @@ pub struct FeedCursor {
 
 // ── Filtering and sorting ─────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     #[default]
@@ -130,7 +131,7 @@ pub struct PostFilter {
 
 fn default_true() -> bool { true }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct CreatePostRequest {
     pub body: String,
     pub lat: f64,
@@ -143,18 +144,18 @@ pub struct CreatePostRequest {
     pub publish: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct EditPostRequest {
     pub body: Option<String>,
     pub visibility: Option<Visibility>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct VoteRequest {
     pub direction: VoteDirection,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VoteDirection {
     Up,
@@ -172,7 +173,7 @@ impl VoteDirection {
 
 // ── Query param structs ───────────────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct MapQuery {
     pub resolution: u8,
     /// Comma-separated H3 cell IDs from the client viewport.
@@ -189,7 +190,7 @@ pub struct MapQuery {
     pub friends_only: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct FeedQuery {
     pub resolution: u8,
     pub cell: String,
@@ -207,13 +208,13 @@ pub struct FeedQuery {
     pub friends_only: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct GetPostQuery {
     pub lat: f64,
     pub lng: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct DiscoveryQuery {
     pub lat: f64,
     pub lng: f64,
@@ -222,7 +223,7 @@ pub struct DiscoveryQuery {
     pub months: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct MyPostsQuery {
     #[serde(default = "default_limit")]
     pub limit: u32,
@@ -230,13 +231,13 @@ pub struct MyPostsQuery {
     pub offset: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct StatsQuery {
     /// Comma-separated post UUIDs.
     pub ids: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct FeedChangedQuery {
     pub resolution: u8,
     pub cell: String,
@@ -245,7 +246,7 @@ pub struct FeedChangedQuery {
     pub since: DateTime<Utc>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct FeedChangedResult {
     pub added_count: i64,
     pub stats_changed: Vec<Uuid>,
