@@ -253,7 +253,7 @@ pub async fn get_feed_changed(
     push_visibility_filter(&mut stats_qb, caller_id);
     stats_qb.push(" AND p.published_at <= ");
     stats_qb.push_bind(since);
-    stats_qb.push(" AND p.activity_at > ");
+    stats_qb.push(" AND p.engagement_at > ");
     stats_qb.push_bind(since);
     push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
 

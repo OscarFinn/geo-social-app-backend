@@ -32,7 +32,7 @@ pub async fn insert_comment(
         e => AppError::Internal(e.into()),
     })?;
 
-    sqlx::query("UPDATE posts SET activity_at = now() WHERE id = $1")
+    sqlx::query("UPDATE posts SET engagement_at = now() WHERE id = $1")
         .bind(post_id)
         .execute(&mut *tx)
         .await?;
@@ -93,7 +93,7 @@ pub async fn delete_comment(
     };
 
     let post_id: Uuid = row.get("post_id");
-    sqlx::query("UPDATE posts SET activity_at = now() WHERE id = $1")
+    sqlx::query("UPDATE posts SET engagement_at = now() WHERE id = $1")
         .bind(post_id)
         .execute(&mut *tx)
         .await?;

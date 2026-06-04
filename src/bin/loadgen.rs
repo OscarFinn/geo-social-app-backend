@@ -182,7 +182,7 @@ struct Post {
     visibility: &'static str,  // 'public' | 'friends' | 'private'
     pinned_at: DateTime<Utc>,
     published_at: Option<DateTime<Utc>>,
-    activity_at: DateTime<Utc>,
+    engagement_at: DateTime<Utc>,
 }
 
 struct Vote {
@@ -310,7 +310,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
             // 2% are drafts: published_at = NULL; rest: published_at = pinned_at
             let is_draft = rng.r#gen::<f64>() < draft_prob;
             let published_at = if is_draft { None } else { Some(pinned_at) };
-            let activity_at = published_at.unwrap_or(pinned_at);
+            let engagement_at = published_at.unwrap_or(pinned_at);
 
             // Simple body — word index keeps it varied; no tabs/newlines/backslashes
             let bodies = [
@@ -349,7 +349,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
                 visibility,
                 pinned_at,
                 published_at,
-                activity_at,
+                engagement_at,
             }
         })
         .collect()
@@ -574,7 +574,7 @@ fn posts_stage_copy_row(buf: &mut String, p: &Post) {
     col_str(buf, p.visibility);
     col_ts(buf, p.pinned_at);
     col_opt_ts(buf, p.published_at);
-    col_ts(buf, p.activity_at);
+    col_ts(buf, p.engagement_at);
     end_row(buf);
 }
 
@@ -741,7 +741,7 @@ async fn main() -> anyhow::Result<()> {
             lat double precision, lng double precision,
             h3_r9 text, h3_r10 text, h3_r11 text, h3_r12 text, h3_r13 text, h3_r14 text,
             image_url text, post_type text, visibility text,
-            pinned_at timestamptz, published_at timestamptz, activity_at timestamptz
+            pinned_at timestamptz, published_at timestamptz, engagement_at timestamptz
         )",
     )
     .execute(&mut *conn)
@@ -749,7 +749,7 @@ async fn main() -> anyhow::Result<()> {
 
     copy_table(
         &mut conn,
-        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type, visibility, pinned_at, published_at, activity_at) FROM STDIN WITH (FORMAT text)",
+        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
         &posts,
         |buf, p| posts_stage_copy_row(buf, p),
     )
@@ -760,12 +760,12 @@ async fn main() -> anyhow::Result<()> {
              (id, user_id, body, location,
               h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14,
               image_url, post_type, visibility,
-              pinned_at, published_at, activity_at)
+              pinned_at, published_at, engagement_at)
          SELECT id, user_id, body,
                 ST_SetSRID(ST_MakePoint(lng, lat), 4326),
                 h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14,
                 image_url, post_type::post_type, visibility::visibility,
-                pinned_at, published_at, activity_at
+                pinned_at, published_at, engagement_at
          FROM posts_stage",
     )
     .execute(&mut *conn)

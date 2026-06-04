@@ -248,7 +248,7 @@ async fn main() -> anyhow::Result<()> {
         "UPDATE posts SET
             upvotes   = (SELECT count(*) FROM votes WHERE post_id = posts.id AND direction = 'up'),
             downvotes = (SELECT count(*) FROM votes WHERE post_id = posts.id AND direction = 'down'),
-            activity_at = now()
+            engagement_at = now()
          WHERE id = ANY($1)",
     )
     .bind(&post_ids)
@@ -330,13 +330,13 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     }
 
-    // Touch activity_at on posts that received comments
+    // Touch engagement_at on posts that received comments
     let commented_post_ids: Vec<Uuid> = comments.iter()
         .map(|(idx, _, _)| post_ids[*idx])
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .collect();
-    sqlx::query("UPDATE posts SET activity_at = now() WHERE id = ANY($1)")
+    sqlx::query("UPDATE posts SET engagement_at = now() WHERE id = ANY($1)")
         .bind(&commented_post_ids)
         .execute(&pool)
         .await?;

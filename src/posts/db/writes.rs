@@ -116,7 +116,7 @@ pub async fn soft_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Re
     // COALESCE preserves the original deleted_at if the post was already soft-deleted,
     // making this call idempotent.
     let result = sqlx::query(
-        "UPDATE posts SET deleted_at = COALESCE(deleted_at, now()) WHERE id = $1 AND user_id = $2",
+        "UPDATE posts SET deleted_at = COALESCE(deleted_at, now()), access_at = now() WHERE id = $1 AND user_id = $2",
     )
     .bind(post_id).bind(user_id)
     .execute(pool)
@@ -134,7 +134,7 @@ pub async fn soft_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Re
 
 pub async fn restore_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
     let result = sqlx::query(
-        "UPDATE posts SET deleted_at = NULL
+        "UPDATE posts SET deleted_at = NULL, access_at = now()
          WHERE id = $1 AND user_id = $2
            AND deleted_at IS NOT NULL
            AND deleted_at > now() - make_interval(days => $3)",
@@ -198,7 +198,7 @@ pub async fn publish_draft(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Resul
     }
 
     sqlx::query(
-        "UPDATE posts SET published_at = now() WHERE id = $1 AND user_id = $2 AND published_at IS NULL",
+        "UPDATE posts SET published_at = now(), access_at = now() WHERE id = $1 AND user_id = $2 AND published_at IS NULL",
     )
     .bind(post_id)
     .bind(user_id)
@@ -251,6 +251,7 @@ pub async fn edit_post(
     if let Some(v) = req.visibility {
         if needs_comma { qb.push(", "); }
         qb.push("visibility = ").push_bind(v);
+        qb.push(", access_at = now()");
     }
     qb.push(" WHERE id = ").push_bind(post_id).push(" AND user_id = ").push_bind(user_id);
     qb.build().execute(pool).await?;

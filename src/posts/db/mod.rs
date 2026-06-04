@@ -105,7 +105,7 @@ pub(super) async fn recalculate_vote_counts(
         "UPDATE posts SET
             upvotes     = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'up'),
             downvotes   = (SELECT count(*) FROM votes WHERE post_id = $1 AND direction = 'down'),
-            activity_at = now()
+            engagement_at = now()
          WHERE id = $1",
     )
     .bind(post_id)
