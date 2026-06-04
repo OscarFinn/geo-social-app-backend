@@ -17,14 +17,14 @@ use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_clusters, get_feed_changed,
         get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote,
-        restore_post, READABLE_RADIUS_M,
+        get_post_by_id, get_post_points_delta, get_post_points_full, get_post_stats,
+        hard_delete_post, insert_post, publish_draft, remove_vote, restore_post, READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
-        MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, SortOrder,
-        StatsQuery, VoteRequest,
+        MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
+        PointsDeltaResponse, PointsFullResponse, PointsQuery, SortOrder, StatsQuery, VoteRequest,
     },
 };
 
@@ -48,6 +48,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(feed_changed))
         .routes(routes!(stats))
         .routes(routes!(discovery))
+        .routes(routes!(points))
+        .routes(routes!(points_changed))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
         .routes(routes!(vote, unvote))
         .routes(routes!(publish_draft_handler))
@@ -542,4 +544,61 @@ async fn my_drafts(
     auth: AuthUser,
 ) -> Result<Json<Vec<Post>>, AppError> {
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
+}
+
+/// Full readable-disc point set for client-side clustering. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/points",
+    tag = "Posts",
+    params(PointsQuery),
+    responses(
+        (status = 200, description = "Full point set", body = PointsFullResponse),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn points(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<PointsQuery>,
+) -> Result<Json<PointsFullResponse>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let (points, snapshot_at) = get_post_points_full(
+        &state.pool, params.lat, params.lng, &filter, params.friends_only, auth.user_id,
+    ).await?;
+    Ok(Json(PointsFullResponse { points, snapshot_at }))
+}
+
+/// Delta update for the readable-disc point set since the last full fetch. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/points/changed",
+    tag = "Posts",
+    params(PointsChangedQuery),
+    responses(
+        (status = 200, description = "Delta update", body = PointsDeltaResponse),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn points_changed(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<PointsChangedQuery>,
+) -> Result<Json<PointsDeltaResponse>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    validate_coords(params.prev_lat, params.prev_lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let (upserts, removed_ids, snapshot_at) = get_post_points_delta(
+        &state.pool,
+        params.lat, params.lng,
+        params.prev_lat, params.prev_lng,
+        params.since,
+        &filter,
+        params.friends_only,
+        auth.user_id,
+    ).await?;
+    Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
 }

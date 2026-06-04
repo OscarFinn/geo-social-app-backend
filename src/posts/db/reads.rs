@@ -10,7 +10,7 @@ use super::{
 use super::super::geo::{lat_lng_to_cells, resolution_to_column};
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, FeedChangedResult, FeedCursor,
-    MapPost, Post, PostFilter, PostStats, SortOrder,
+    MapPost, Post, PostFilter, PostPoint, PostStats, SortOrder,
 };
 
 // ── Map view ──────────────────────────────────────────────────────────────────
@@ -321,6 +321,102 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
     qb.push_bind(user_id);
     qb.push(" AND p.deleted_at IS NULL AND p.published_at IS NULL ORDER BY p.pinned_at DESC");
     Ok(qb.build_query_as().fetch_all(pool).await?)
+}
+
+// ── Points feed ───────────────────────────────────────────────────────────────
+
+const POINTS_SELECT: &str =
+    "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
+            p.h3_r9 AS cell, p.upvotes - p.downvotes AS score,
+            p.published_at, p.visibility, p.post_type, p.image_url,
+            EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ";
+
+fn push_points_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
+    qb.push(POINTS_SELECT);
+    qb.push_bind(caller_id);
+    qb.push(" AND f.friend_id = p.user_id) AS is_friend, (p.user_id = ");
+    qb.push_bind(caller_id);
+    qb.push(") AS is_own FROM posts p WHERE true");
+}
+
+fn push_prev_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, prev_lat: f64, prev_lng: f64) {
+    qb.push(" ST_DWithin(p.location::geography, ST_SetSRID(ST_MakePoint(");
+    qb.push_bind(prev_lng);
+    qb.push(", ");
+    qb.push_bind(prev_lat);
+    qb.push(format!("), 4326)::geography, {})", READABLE_RADIUS_M));
+}
+
+pub async fn get_post_points_full(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    filter: &PostFilter,
+    friends_only: bool,
+    caller_id: Uuid,
+) -> Result<(Vec<PostPoint>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    let mut qb = QueryBuilder::new("");
+    push_points_select(&mut qb, caller_id);
+    push_visibility_filter(&mut qb, caller_id);
+    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
+    push_filter_conditions(&mut qb, filter);
+    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
+
+    let points = qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
+    Ok((points, snapshot_at))
+}
+
+pub async fn get_post_points_delta(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    prev_lat: f64,
+    prev_lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    filter: &PostFilter,
+    friends_only: bool,
+    caller_id: Uuid,
+) -> Result<(Vec<PostPoint>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    // Upserts: readable + in new disc + (walked into range OR access changed)
+    let mut upsert_qb = QueryBuilder::new("");
+    push_points_select(&mut upsert_qb, caller_id);
+    push_visibility_filter(&mut upsert_qb, caller_id);
+    push_st_dwithin(&mut upsert_qb, lat, lng, READABLE_RADIUS_M);
+    upsert_qb.push(" AND (NOT");
+    push_prev_dwithin(&mut upsert_qb, prev_lat, prev_lng);
+    upsert_qb.push(" OR p.access_at > ");
+    upsert_qb.push_bind(since);
+    upsert_qb.push(")");
+    push_filter_conditions(&mut upsert_qb, filter);
+    if friends_only { push_friends_only_filter(&mut upsert_qb, caller_id); }
+
+    let upserts = upsert_qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
+
+    // Tombstones: was in prev disc + changed since + no longer readable or in-range
+    let mut remove_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
+    push_prev_dwithin(&mut remove_qb, prev_lat, prev_lng);
+    remove_qb.push(" AND p.access_at > ");
+    remove_qb.push_bind(since);
+    remove_qb.push(" AND NOT (p.deleted_at IS NULL AND p.published_at IS NOT NULL AND \
+                    (p.visibility = 'public' OR p.user_id = ");
+    remove_qb.push_bind(caller_id);
+    remove_qb.push(" OR (p.visibility = 'friends' AND EXISTS \
+                    (SELECT 1 FROM friendships f WHERE f.user_id = ");
+    remove_qb.push_bind(caller_id);
+    remove_qb.push(" AND f.friend_id = p.user_id)))");
+    push_st_dwithin(&mut remove_qb, lat, lng, READABLE_RADIUS_M);
+    remove_qb.push(")");
+
+    let removed_ids: Vec<Uuid> = remove_qb.build().fetch_all(pool).await?
+        .iter().map(|r| r.get("id")).collect();
+
+    Ok((upserts, removed_ids, snapshot_at))
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {

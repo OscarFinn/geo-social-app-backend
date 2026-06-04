@@ -252,3 +252,67 @@ pub struct FeedChangedResult {
     pub stats_changed: Vec<Uuid>,
     pub next_since: DateTime<Utc>,
 }
+
+// ── /posts/points ─────────────────────────────────────────────────────────────
+
+/// Slim point for client-side clustering — returned by /posts/points.
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+pub struct PostPoint {
+    pub id: Uuid,
+    pub lat: f64,
+    pub lng: f64,
+    /// h3_r9 cell — discovery dedup key; client does no H3 computation.
+    pub cell: String,
+    /// upvotes - downvotes; refreshed via /posts/stats, not this feed.
+    pub score: i32,
+    pub published_at: DateTime<Utc>,
+    pub visibility: Visibility,
+    pub is_friend: bool,
+    pub is_own: bool,
+    pub post_type: PostType,
+    pub image_url: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct PointsQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    /// Comma-separated month numbers 1–12.
+    pub months: Option<String>,
+    #[serde(default)]
+    pub friends_only: bool,
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct PointsChangedQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub prev_lat: f64,
+    pub prev_lng: f64,
+    pub since: DateTime<Utc>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub months: Option<String>,
+    #[serde(default)]
+    pub friends_only: bool,
+}
+
+/// Full-mode response from /posts/points.
+#[derive(Serialize, ToSchema)]
+pub struct PointsFullResponse {
+    pub points: Vec<PostPoint>,
+    /// Server snapshot time — send back as `since` for the next delta fetch.
+    pub snapshot_at: DateTime<Utc>,
+}
+
+/// Delta-mode response from /posts/points.
+#[derive(Serialize, ToSchema)]
+pub struct PointsDeltaResponse {
+    /// New-to-client or changed-while-present; client replaces by id.
+    pub upserts: Vec<PostPoint>,
+    /// Posts the client held that are now deleted or hidden.
+    pub removed_ids: Vec<Uuid>,
+    pub snapshot_at: DateTime<Utc>,
+}
