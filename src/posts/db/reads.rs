@@ -10,7 +10,7 @@ use super::{
 use super::super::geo::{lat_lng_to_cells, resolution_to_column};
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, FeedChangedResult, FeedCursor,
-    MapPost, Post, PostFilter, PostPoint, PostStats, SortOrder,
+    MapPost, PointStats, Post, PostFilter, PostPoint, PostStats, SortOrder,
 };
 
 // ── Map view ──────────────────────────────────────────────────────────────────
@@ -417,6 +417,34 @@ pub async fn get_post_points_delta(
         .iter().map(|r| r.get("id")).collect();
 
     Ok((upserts, removed_ids, snapshot_at))
+}
+
+/// Score changes for in-range readable posts since `since`. Pairs with the points feed:
+/// membership rides /posts/points{,/changed}; the score that moves under a held marker
+/// rides here, keyed on engagement (votes/comments) rather than access.
+pub async fn get_post_points_stats(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    filter: &PostFilter,
+    friends_only: bool,
+    caller_id: Uuid,
+) -> Result<(Vec<PointStats>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    let mut qb = QueryBuilder::new(
+        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE true",
+    );
+    push_visibility_filter(&mut qb, caller_id);
+    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
+    qb.push(" AND p.engagement_at > ").push_bind(since);
+    push_filter_conditions(&mut qb, filter);
+    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
+
+    let stats = qb.build_query_as::<PointStats>().fetch_all(pool).await?;
+    Ok((stats, snapshot_at))
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {

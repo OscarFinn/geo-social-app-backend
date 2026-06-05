@@ -316,3 +316,35 @@ pub struct PointsDeltaResponse {
     pub removed_ids: Vec<Uuid>,
     pub snapshot_at: DateTime<Utc>,
 }
+
+// ── /posts/points/stats ───────────────────────────────────────────────────────
+
+/// Score-only update for a held marker — returned by /posts/points/stats.
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+pub struct PointStats {
+    pub id: Uuid,
+    /// upvotes - downvotes.
+    pub score: i32,
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct PointsStatsQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub since: DateTime<Utc>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    /// Comma-separated month numbers 1–12.
+    pub months: Option<String>,
+    #[serde(default)]
+    pub friends_only: bool,
+}
+
+/// Response from /posts/points/stats — score changes for in-range markers.
+#[derive(Serialize, ToSchema)]
+pub struct PointsStatsResponse {
+    /// Posts whose score changed since `since`; client replaces by id and re-sorts.
+    pub stats: Vec<PointStats>,
+    /// Server snapshot time — send back as `since` for the next poll.
+    pub snapshot_at: DateTime<Utc>,
+}

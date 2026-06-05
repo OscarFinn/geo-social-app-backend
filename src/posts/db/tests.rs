@@ -1043,3 +1043,60 @@ async fn get_post_points_delta_out_of_range_not_in_removed(pool: PgPool) {
     assert!(!removed_ids.contains(&post_id));
     assert!(!upserts.iter().any(|p| p.id == post_id));
 }
+
+// ── /posts/points/stats ───────────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_post_points_stats_returns_voted(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "voted", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_engagement_at(&pool, post_id).await;
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    let (stats, _) = get_post_points_stats(&pool, LAT, LNG, ts(PAST), &no_filter(), false, user_id).await.unwrap();
+    let entry = stats.iter().find(|s| s.id == post_id).unwrap();
+    assert_eq!(entry.score, 1);
+}
+
+#[sqlx::test]
+async fn get_post_points_stats_excludes_unchanged(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "quiet", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // engagement_at = PAST; ask for changes since a later time → excluded
+    backdate_engagement_at(&pool, post_id).await;
+    let (stats, _) = get_post_points_stats(&pool, LAT, LNG, ts("2021-01-01T00:00:00Z"), &no_filter(), false, user_id).await.unwrap();
+    assert!(!stats.iter().any(|s| s.id == post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_stats_excludes_out_of_range(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "far", 0.0, 0.0, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, post_id, user_id, "up").await.unwrap();
+    let (stats, _) = get_post_points_stats(&pool, LAT, LNG, ts(PAST), &no_filter(), false, user_id).await.unwrap();
+    assert!(!stats.iter().any(|s| s.id == post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_stats_excludes_private_of_other(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    let post_id = insert_post(&pool, author, "secret", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    apply_vote(&pool, post_id, author, "up").await.unwrap();
+    let (stats, _) = get_post_points_stats(&pool, LAT, LNG, ts(PAST), &no_filter(), false, caller).await.unwrap();
+    assert!(!stats.iter().any(|s| s.id == post_id));
+}
+
+#[sqlx::test]
+async fn get_post_points_stats_friends_only_filter(pool: PgPool) {
+    let caller = seed_user_named(&pool, "caller").await;
+    let friend = seed_user_named(&pool, "friend").await;
+    let stranger = seed_user_named(&pool, "stranger").await;
+    seed_friendship(&pool, caller, friend).await;
+    let friend_post = insert_post(&pool, friend, "friend", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let stranger_post = insert_post(&pool, stranger, "stranger", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    apply_vote(&pool, friend_post, friend, "up").await.unwrap();
+    apply_vote(&pool, stranger_post, stranger, "up").await.unwrap();
+    let (stats, _) = get_post_points_stats(&pool, LAT, LNG, ts(PAST), &no_filter(), true, caller).await.unwrap();
+    assert!(stats.iter().any(|s| s.id == friend_post));
+    assert!(!stats.iter().any(|s| s.id == stranger_post));
+}

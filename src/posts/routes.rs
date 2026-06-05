@@ -17,14 +17,16 @@ use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_clusters, get_feed_changed,
         get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_points_delta, get_post_points_full, get_post_stats,
-        hard_delete_post, insert_post, publish_draft, remove_vote, restore_post, READABLE_RADIUS_M,
+        get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
+        get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
+        READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
         MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
-        PointsDeltaResponse, PointsFullResponse, PointsQuery, SortOrder, StatsQuery, VoteRequest,
+        PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
+        SortOrder, StatsQuery, VoteRequest,
     },
 };
 
@@ -50,6 +52,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(discovery))
         .routes(routes!(points))
         .routes(routes!(points_changed))
+        .routes(routes!(points_stats))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
         .routes(routes!(vote, unvote))
         .routes(routes!(publish_draft_handler))
@@ -601,4 +604,29 @@ async fn points_changed(
         auth.user_id,
     ).await?;
     Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
+}
+
+/// Score updates for in-range markers since the last poll. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/points/stats",
+    tag = "Posts",
+    params(PointsStatsQuery),
+    responses(
+        (status = 200, description = "Score changes", body = PointsStatsResponse),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn points_stats(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<PointsStatsQuery>,
+) -> Result<Json<PointsStatsResponse>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let (stats, snapshot_at) = get_post_points_stats(
+        &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, auth.user_id,
+    ).await?;
+    Ok(Json(PointsStatsResponse { stats, snapshot_at }))
 }
