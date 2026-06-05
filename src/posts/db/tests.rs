@@ -414,6 +414,61 @@ async fn get_discovery_clusters_month_filter(pool: PgPool) {
     assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
 }
 
+// ── /posts/discovery/changed ──────────────────────────────────────────────
+
+#[sqlx::test]
+async fn get_discovery_changed_content_change_flags_cell(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "new", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // No move (prev == current); the post's access_at (now) is after `since`.
+    let (changed, removed, _) = get_discovery_changed(&pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), user_id).await.unwrap();
+    assert_eq!(changed.iter().map(|c| c.post_count).sum::<i64>(), 1);
+    assert!(removed.is_empty());
+}
+
+#[sqlx::test]
+async fn get_discovery_changed_excludes_unchanged_cell(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "old", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post_id).await; // access_at = PAST
+    // Ask for changes since a later time → nothing changed → empty.
+    let (changed, removed, _) = get_discovery_changed(&pool, LAT, LNG, LAT, LNG, ts("2021-01-01T00:00:00Z"), &no_filter(), user_id).await.unwrap();
+    assert!(changed.is_empty());
+    assert!(removed.is_empty());
+}
+
+#[sqlx::test]
+async fn get_discovery_changed_emptied_cell_returns_zero(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    let post_id = insert_post(&pool, user_id, "gone", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post_id, user_id).await.unwrap(); // bumps access_at, count now 0
+    let (changed, _removed, _) = get_discovery_changed(&pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), user_id).await.unwrap();
+    // Cell is flagged (access_at bumped) but now empty → returned with post_count 0 so the client zeroes it.
+    assert!(!changed.is_empty());
+    assert_eq!(changed.iter().map(|c| c.post_count).sum::<i64>(), 0);
+}
+
+#[sqlx::test]
+async fn get_discovery_changed_movement_enters_and_removes(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+    insert_post(&pool, user_id, "here", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // prev disc ~11km south — no overlap; the post's cell is newly entered, prev cells drop off.
+    let (changed, removed, _) = get_discovery_changed(&pool, LAT, LNG, LAT - 0.1, LNG, ts(PAST), &no_filter(), user_id).await.unwrap();
+    assert_eq!(changed.iter().map(|c| c.post_count).sum::<i64>(), 1);
+    assert!(!removed.is_empty());
+}
+
+#[sqlx::test]
+async fn get_discovery_changed_includes_friend_count(pool: PgPool) {
+    let caller = seed_user_named(&pool, "caller").await;
+    let friend = seed_user_named(&pool, "friend").await;
+    seed_friendship(&pool, caller, friend).await;
+    insert_post(&pool, friend, "friendly", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    let (changed, _removed, _) = get_discovery_changed(&pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), caller).await.unwrap();
+    assert_eq!(changed.iter().map(|c| c.friend_count).sum::<i64>(), 1);
+    assert_eq!(changed.iter().map(|c| c.post_count).sum::<i64>(), 0); // friends-tier, not public
+}
+
 // ── get_user_posts_in_range ───────────────────────────────────────────────
 
 #[sqlx::test]

@@ -15,14 +15,15 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::geo::haversine_m;
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, get_discovery_clusters, get_feed_changed,
+        apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters, get_feed_changed,
         get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
         get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         READABLE_RADIUS_M,
     },
     models::{
-        CreatePostRequest, DeletedPostSummary, DiscoveryCluster, DiscoveryQuery, EditPostRequest,
+        CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
+        DiscoveryCluster, DiscoveryQuery, EditPostRequest,
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
         MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
         PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
@@ -50,6 +51,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(feed_changed))
         .routes(routes!(stats))
         .routes(routes!(discovery))
+        .routes(routes!(discovery_changed))
         .routes(routes!(points))
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
@@ -248,6 +250,38 @@ async fn discovery(
     let filter = build_filter(params.from, params.to, params.months)?;
     let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, auth.user_id).await?;
     Ok(Json(clusters))
+}
+
+/// Discovery delta — cells newly in range or whose count changed since the last poll,
+/// plus cells that dropped out. Requires bearer token.
+#[utoipa::path(
+    get,
+    path = "/posts/discovery/changed",
+    tag = "Discovery",
+    params(DiscoveryChangedQuery),
+    responses(
+        (status = 200, description = "Cluster delta", body = DiscoveryChangedResponse),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn discovery_changed(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<DiscoveryChangedQuery>,
+) -> Result<Json<DiscoveryChangedResponse>, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    validate_coords(params.prev_lat, params.prev_lng)?;
+    let filter = build_filter(params.from, params.to, params.months)?;
+    let (changed, removed_cell_ids, snapshot_at) = get_discovery_changed(
+        &state.pool,
+        params.lat, params.lng,
+        params.prev_lat, params.prev_lng,
+        params.since,
+        &filter,
+        auth.user_id,
+    ).await?;
+    Ok(Json(DiscoveryChangedResponse { changed, removed_cell_ids, snapshot_at }))
 }
 
 /// Bulk engagement stats for a set of posts (votes, comment counts). Requires bearer token.

@@ -134,19 +134,23 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid) -> Re
 
 // ── Discovery ─────────────────────────────────────────────────────────────────
 
-pub async fn get_discovery_clusters(
+/// Public + friend per-cell aggregation over a given cell set. Single source of truth
+/// for both /posts/discovery (full) and /posts/discovery/changed (delta) so the two
+/// can't diverge. Returns only non-empty cells.
+async fn aggregate_discovery_cells(
     pool: &PgPool,
-    lat: f64,
-    lng: f64,
+    cells: &[String],
     filter: &PostFilter,
     caller_id: Uuid,
-) -> Result<Vec<DiscoveryCluster>, AppError> {
-    let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
+) -> Result<std::collections::HashMap<String, (i64, i64)>, AppError> {
+    if cells.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
 
     // post_count is the public "busy-ness" signal. Counting only public/active/published
     // posts lets this match idx_posts_discovery_public for an index-only, no-sort scan.
     let mut pub_qb = QueryBuilder::new("SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.h3_r9 = ANY(");
-    pub_qb.push_bind(cells.as_slice());
+    pub_qb.push_bind(cells);
     pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
     push_filter_conditions(&mut pub_qb, filter);
     pub_qb.push(" GROUP BY p.h3_r9");
@@ -170,7 +174,7 @@ pub async fn get_discovery_clusters(
     let friends: Vec<(String, i64)> = fr_qb.build_query_as().fetch_all(pool).await?;
 
     // Merge on the union of cells: a cell shows if it has public activity or friend activity.
-    // The friend query returns all of the friends' cells, so restrict it to the discovery cells here.
+    // The friend query returns all of the friends' cells, so restrict it to the given cells here.
     let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
     let mut by_cell: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
     for (cell, count) in public {
@@ -181,12 +185,85 @@ pub async fn get_discovery_clusters(
             by_cell.entry(cell).or_insert((0, 0)).1 = count;
         }
     }
+    Ok(by_cell)
+}
+
+pub async fn get_discovery_clusters(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    filter: &PostFilter,
+    caller_id: Uuid,
+) -> Result<Vec<DiscoveryCluster>, AppError> {
+    let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
+    let by_cell = aggregate_discovery_cells(pool, &cells, filter, caller_id).await?;
     let mut clusters: Vec<DiscoveryCluster> = by_cell
         .into_iter()
         .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster { cell_id, post_count, friend_count })
         .collect();
     clusters.sort_by(|a, b| b.post_count.cmp(&a.post_count));
     Ok(clusters)
+}
+
+/// Movement + content delta for the discovery grid. Returns counts for cells newly in
+/// range (the caller moved) or whose count changed since `since` (a post was
+/// published/deleted/hidden/restored — all bump access_at), plus the ids of cells that
+/// dropped out of range. Discovery counts are position-independent per cell, so an
+/// in-range cell only needs recounting when its content changed — keeping this far
+/// cheaper than re-tallying the whole ~800-cell disc on every move.
+pub async fn get_discovery_changed(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    prev_lat: f64,
+    prev_lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    filter: &PostFilter,
+    caller_id: Uuid,
+) -> Result<(Vec<DiscoveryCluster>, Vec<String>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    let new_cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
+    let prev_cells = lat_lng_to_cells(prev_lat, prev_lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
+    let new_set: std::collections::HashSet<&str> = new_cells.iter().map(String::as_str).collect();
+    let prev_set: std::collections::HashSet<&str> = prev_cells.iter().map(String::as_str).collect();
+
+    // Cells newly in range (movement), cells that dropped out, and the overlap.
+    let entered: Vec<String> = new_cells.iter().filter(|c| !prev_set.contains(c.as_str())).cloned().collect();
+    let removed_cell_ids: Vec<String> = prev_cells.iter().filter(|c| !new_set.contains(c.as_str())).cloned().collect();
+    let overlap: Vec<String> = new_cells.iter().filter(|c| prev_set.contains(c.as_str())).cloned().collect();
+
+    // Overlap cells whose content changed since `since` — any access event (publish / delete /
+    // visibility / restore) bumps access_at, so this catches every count-affecting change.
+    let mut det_qb = QueryBuilder::new("SELECT DISTINCT p.h3_r9 FROM posts p WHERE p.h3_r9 = ANY(");
+    det_qb.push_bind(overlap.as_slice());
+    det_qb.push(") AND p.access_at > ");
+    det_qb.push_bind(since);
+    push_filter_conditions(&mut det_qb, filter);
+    let changed_overlap: Vec<String> = det_qb.build().fetch_all(pool).await?
+        .iter().map(|r| r.get("h3_r9")).collect();
+
+    // Count the union of entered + content-changed cells (the two sets are disjoint).
+    let mut cells_to_count: Vec<String> = entered.clone();
+    cells_to_count.extend(changed_overlap.iter().cloned());
+    let by_cell = aggregate_discovery_cells(pool, &cells_to_count, filter, caller_id).await?;
+
+    let mut changed: Vec<DiscoveryCluster> = Vec::new();
+    // Entered cells: include only if non-empty (matches full discovery, which omits empty cells).
+    for cell in entered {
+        if let Some(&(post_count, friend_count)) = by_cell.get(&cell) {
+            changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
+        }
+    }
+    // Content-changed cells: include even at 0/0 so the client zeroes out a cell whose last post left.
+    for cell in changed_overlap {
+        let (post_count, friend_count) = by_cell.get(&cell).copied().unwrap_or((0, 0));
+        changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
+    }
+    changed.sort_by(|a, b| b.post_count.cmp(&a.post_count));
+
+    Ok((changed, removed_cell_ids, snapshot_at))
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────

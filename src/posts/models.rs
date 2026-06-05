@@ -70,6 +70,18 @@ pub struct DiscoveryCluster {
     pub friend_count: i64,
 }
 
+/// Delta response from /posts/discovery/changed.
+#[derive(Serialize, ToSchema)]
+pub struct DiscoveryChangedResponse {
+    /// Cells newly in range, or in-range cells whose count changed since `since`
+    /// (count may be 0 — the client zeroes/hides those). Client replaces by cell_id.
+    pub changed: Vec<DiscoveryCluster>,
+    /// Cells that dropped out of range — client drops them.
+    pub removed_cell_ids: Vec<String>,
+    /// Server snapshot time — send back as `since` for the next poll.
+    pub snapshot_at: DateTime<Utc>,
+}
+
 /// Engagement stats only — returned by /posts/stats for incremental refresh.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct PostStats {
@@ -220,6 +232,19 @@ pub struct DiscoveryQuery {
     pub lng: f64,
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
+    pub months: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct DiscoveryChangedQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub prev_lat: f64,
+    pub prev_lng: f64,
+    pub since: DateTime<Utc>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    /// Comma-separated month numbers 1–12.
     pub months: Option<String>,
 }
 
