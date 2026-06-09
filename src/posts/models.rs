@@ -70,6 +70,14 @@ pub struct DiscoveryCluster {
     pub friend_count: i64,
 }
 
+/// Full response from /posts/discovery.
+#[derive(Serialize, ToSchema)]
+pub struct DiscoveryResponse {
+    pub clusters: Vec<DiscoveryCluster>,
+    /// Server snapshot time — send back as `since` for the first /changed call.
+    pub snapshot_at: DateTime<Utc>,
+}
+
 /// Delta response from /posts/discovery/changed.
 #[derive(Serialize, ToSchema)]
 pub struct DiscoveryChangedResponse {

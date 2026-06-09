@@ -398,7 +398,7 @@ async fn get_my_deleted_posts_returns_deleted(pool: PgPool) {
 async fn get_discovery_clusters_live_query(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     insert_post(&pool, user_id, "discoverable", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    let clusters = get_discovery_clusters(&pool, LAT, LNG, &no_filter(), user_id).await.unwrap();
+    let (clusters, _) = get_discovery_clusters(&pool, LAT, LNG, &no_filter(), user_id).await.unwrap();
     assert!(!clusters.is_empty());
     assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
     assert_eq!(clusters.iter().map(|c| c.friend_count).sum::<i64>(), 0);
@@ -410,7 +410,7 @@ async fn get_discovery_clusters_month_filter(pool: PgPool) {
     seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
     seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
     let filter = PostFilter { from: None, to: None, months: Some(vec![6]) };
-    let clusters = get_discovery_clusters(&pool, LAT, LNG, &filter, user_id).await.unwrap();
+    let (clusters, _) = get_discovery_clusters(&pool, LAT, LNG, &filter, user_id).await.unwrap();
     assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
 }
 

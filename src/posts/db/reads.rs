@@ -194,7 +194,11 @@ pub async fn get_discovery_clusters(
     lng: f64,
     filter: &PostFilter,
     caller_id: Uuid,
-) -> Result<Vec<DiscoveryCluster>, AppError> {
+) -> Result<(Vec<DiscoveryCluster>, chrono::DateTime<chrono::Utc>), AppError> {
+    // Captured before reading rows so it's a safe `since` for the first /changed call.
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
     let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
     let by_cell = aggregate_discovery_cells(pool, &cells, filter, caller_id).await?;
     let mut clusters: Vec<DiscoveryCluster> = by_cell
@@ -202,7 +206,7 @@ pub async fn get_discovery_clusters(
         .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster { cell_id, post_count, friend_count })
         .collect();
     clusters.sort_by(|a, b| b.post_count.cmp(&a.post_count));
-    Ok(clusters)
+    Ok((clusters, snapshot_at))
 }
 
 /// Movement + content delta for the discovery grid. Returns counts for cells newly in

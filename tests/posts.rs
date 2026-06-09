@@ -621,7 +621,7 @@ async fn discovery_returns_clusters(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(!response_json(resp).await.as_array().unwrap().is_empty());
+    assert!(!response_json(resp).await["clusters"].as_array().unwrap().is_empty());
 }
 
 // ── Soft delete ───────────────────────────────────────────────────────────────

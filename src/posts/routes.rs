@@ -23,7 +23,7 @@ use super::{
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
-        DiscoveryCluster, DiscoveryQuery, EditPostRequest,
+        DiscoveryQuery, DiscoveryResponse, EditPostRequest,
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
         MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
         PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
@@ -236,7 +236,7 @@ async fn feed(
     tag = "Discovery",
     params(DiscoveryQuery),
     responses(
-        (status = 200, description = "Cluster list", body = Vec<DiscoveryCluster>),
+        (status = 200, description = "Cluster list", body = DiscoveryResponse),
         (status = 400, description = "Invalid params"),
         (status = 401, description = "Unauthorized"),
     )
@@ -245,11 +245,11 @@ async fn discovery(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<DiscoveryQuery>,
-) -> Result<Json<Vec<DiscoveryCluster>>, AppError> {
+) -> Result<Json<DiscoveryResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let clusters = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, auth.user_id).await?;
-    Ok(Json(clusters))
+    let (clusters, snapshot_at) = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, auth.user_id).await?;
+    Ok(Json(DiscoveryResponse { clusters, snapshot_at }))
 }
 
 /// Discovery delta — cells newly in range or whose count changed since the last poll,
