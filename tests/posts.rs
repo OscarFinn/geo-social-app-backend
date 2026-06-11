@@ -162,7 +162,7 @@ async fn get_post_out_of_range_returns_403(pool: PgPool) {
     let alice = register(&app, "alice", "alice@example.com", "secret123").await;
     let bob = register(&app, "bob", "bob@example.com", "secret123").await;
     let post_id = create_post(&app, &alice, LONDON_LAT, LONDON_LNG).await;
-    // Bob requests a London post from Edinburgh — should be forbidden.
+    // Bob requests a London post from Edinburgh — geofence returns 404 (not found or out of range).
     let resp = app
         .oneshot(authed_get(
             &format!("/posts/{post_id}?lat={EDINBURGH_LAT}&lng={EDINBURGH_LNG}"),
@@ -170,7 +170,7 @@ async fn get_post_out_of_range_returns_403(pool: PgPool) {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test]

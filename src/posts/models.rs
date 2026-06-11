@@ -350,6 +350,22 @@ pub struct PointsDeltaResponse {
     pub snapshot_at: DateTime<Utc>,
 }
 
+// ── /posts/by-ids ─────────────────────────────────────────────────────────────
+
+pub const MAX_BY_IDS: usize = 50;
+
+#[derive(Deserialize, ToSchema)]
+pub struct PostsByIdsRequest {
+    pub lat: f64,
+    pub lng: f64,
+    pub ids: Vec<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PostsByIdsResponse {
+    pub posts: Vec<Post>,
+}
+
 // ── /posts/points/stats ───────────────────────────────────────────────────────
 
 /// Score-only update for a held marker — returned by /posts/points/stats.

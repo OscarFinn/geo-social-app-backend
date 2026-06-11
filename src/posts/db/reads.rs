@@ -131,12 +131,41 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid, lat: 
     qb.push_bind(lng);
     qb.push(", ");
     qb.push_bind(lat);
-    qb.push(format!("), 4326)::geography, {})))", READABLE_RADIUS_M));
+    qb.push(format!("), 4326)::geography, {}))", READABLE_RADIUS_M));
 
     qb.build_query_as().fetch_one(pool).await.map_err(|e| match e {
         sqlx::Error::RowNotFound => AppError::NotFound,
         e => AppError::Internal(e.into()),
     })
+}
+
+// ── Batch fetch by id ─────────────────────────────────────────────────────────
+
+pub async fn get_posts_by_ids(
+    pool: &PgPool,
+    ids: &[Uuid],
+    lat: f64,
+    lng: f64,
+    caller_id: Uuid,
+) -> Result<Vec<Post>, AppError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut qb = QueryBuilder::new("");
+    push_post_select(&mut qb, caller_id);
+    qb.push(" WHERE p.id = ANY(");
+    qb.push_bind(ids);
+    qb.push(")");
+    push_visibility_filter(&mut qb, caller_id);
+    qb.push(" AND (p.user_id = ");
+    qb.push_bind(caller_id);
+    qb.push(" OR ST_DWithin(p.location::geography, ST_SetSRID(ST_MakePoint(");
+    qb.push_bind(lng);
+    qb.push(", ");
+    qb.push_bind(lat);
+    qb.push(format!("), 4326)::geography, {}))", READABLE_RADIUS_M));
+
+    Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
 // ── Discovery ─────────────────────────────────────────────────────────────────

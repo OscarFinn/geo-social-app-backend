@@ -17,7 +17,8 @@ use super::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters, get_feed_changed,
         get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
-        get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
+        get_post_stats, get_posts_by_ids, hard_delete_post, insert_post, publish_draft,
+        remove_vote, restore_post,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
@@ -25,7 +26,7 @@ use super::{
         FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
         MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
         PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
-        SortOrder, StatsQuery, VoteRequest,
+        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, SortOrder, StatsQuery, VoteRequest,
     },
 };
 
@@ -53,6 +54,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(points))
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
+        .routes(routes!(posts_by_ids))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
         .routes(routes!(vote, unvote))
         .routes(routes!(publish_draft_handler))
@@ -629,6 +631,35 @@ async fn points_changed(
         auth.user_id,
     ).await?;
     Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
+}
+
+/// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;
+/// own posts are returned regardless of distance. IDs that are no longer readable are
+/// silently dropped. Requires bearer token.
+#[utoipa::path(
+    post,
+    path = "/posts/by-ids",
+    tag = "Posts",
+    request_body = PostsByIdsRequest,
+    responses(
+        (status = 200, description = "Readable posts for the given IDs", body = PostsByIdsResponse),
+        (status = 400, description = "Too many IDs or invalid coords"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn posts_by_ids(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(mut body): Json<PostsByIdsRequest>,
+) -> Result<Json<PostsByIdsResponse>, AppError> {
+    validate_coords(body.lat, body.lng)?;
+    if body.ids.len() > MAX_BY_IDS {
+        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_BY_IDS}")));
+    }
+    body.ids.sort_unstable();
+    body.ids.dedup();
+    let posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, auth.user_id).await?;
+    Ok(Json(PostsByIdsResponse { posts }))
 }
 
 /// Score updates for in-range markers since the last poll. Requires bearer token.
