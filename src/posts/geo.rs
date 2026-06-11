@@ -26,15 +26,6 @@ pub(crate) fn resolution_to_column(resolution: u8) -> Result<&'static str, AppEr
     }
 }
 
-pub(crate) fn haversine_m(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
-    const R: f64 = 6_371_000.0;
-    let dlat = (lat2 - lat1).to_radians();
-    let dlng = (lng2 - lng1).to_radians();
-    let a = (dlat / 2.0).sin().powi(2)
-        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlng / 2.0).sin().powi(2);
-    R * 2.0 * a.sqrt().asin()
-}
-
 /// Derives H3 cell indexes at resolutions 9–14 from the given coordinates.
 pub fn h3_cells(lat: f64, lng: f64) -> Result<[String; 6], AppError> {
     let ll = LatLng::new(lat, lng)
@@ -100,27 +91,6 @@ mod tests {
         // h3o only rejects non-finite values; range validation (−90..90 / −180..180)
         // is the route layer's job via validate_coords, not this helper's.
         assert!(matches!(h3_cells(f64::NAN, 0.0), Err(AppError::BadRequest(_))));
-    }
-
-    // ── haversine_m ───────────────────────────────────────────────────────────
-
-    #[test]
-    fn haversine_zero_for_same_point() {
-        assert!(haversine_m(LAT, LNG, LAT, LNG).abs() < 1e-6);
-    }
-
-    #[test]
-    fn haversine_one_degree_latitude_is_about_111km() {
-        // 1° of latitude ≈ πR/180 ≈ 111.2 km anywhere on the globe.
-        let d = haversine_m(0.0, 0.0, 1.0, 0.0);
-        assert!((d - 111_195.0).abs() < 500.0, "got {d}");
-    }
-
-    #[test]
-    fn haversine_is_symmetric() {
-        let a = haversine_m(LAT, LNG, 48.8566, 2.3522);
-        let b = haversine_m(48.8566, 2.3522, LAT, LNG);
-        assert!((a - b).abs() < 1e-6);
     }
 
     // ── lat_lng_to_cells ──────────────────────────────────────────────────────

@@ -63,7 +63,7 @@ fn no_filter() -> PostFilter { PostFilter { from: None, to: None, months: None }
 async fn insert_post_stores_body_and_location(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     let post_id = insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.body, "hello world");
     assert!((post.lat - LAT).abs() < 1e-6);
     assert!((post.lng - LNG).abs() < 1e-6);
@@ -75,14 +75,36 @@ async fn insert_post_stores_image_url(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     let url = "https://cdn.example.com/a.jpg";
     let post_id = insert_post(&pool, user_id, "with image", LAT, LNG, Some(url), PostType::Camera, Visibility::Public, true).await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.image_url.as_deref(), Some(url));
 }
 
 #[sqlx::test]
 async fn get_post_by_id_not_found(pool: PgPool) {
-    let err = get_post_by_id(&pool, Uuid::new_v4(), Uuid::new_v4()).await.unwrap_err();
+    let err = get_post_by_id(&pool, Uuid::new_v4(), Uuid::new_v4(), LAT, LNG).await.unwrap_err();
     assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn get_post_by_id_out_of_range_non_author_returns_not_found(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    let post_id = insert_post(&pool, author, "nearby post", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    // Caller is ~600 km away — well outside 500 m
+    let far_lat = 57.0;
+    let far_lng = -0.1278;
+    let err = get_post_by_id(&pool, post_id, caller, far_lat, far_lng).await.unwrap_err();
+    assert!(matches!(err, AppError::NotFound));
+}
+
+#[sqlx::test]
+async fn get_post_by_id_author_can_read_from_outside_range(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let post_id = insert_post(&pool, author, "my post", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let far_lat = 57.0;
+    let far_lng = -0.1278;
+    let post = get_post_by_id(&pool, post_id, author, far_lat, far_lng).await.unwrap();
+    assert_eq!(post.body, "my post");
 }
 
 // ── map ───────────────────────────────────────────────────────────────────
@@ -254,7 +276,7 @@ async fn apply_vote_updates_counts(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     let post_id = insert_post(&pool, user_id, "vote me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     apply_vote(&pool, post_id, user_id, "up").await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.upvotes, 1);
     assert_eq!(post.downvotes, 0);
 }
@@ -265,7 +287,7 @@ async fn apply_vote_changing_direction_recalculates(pool: PgPool) {
     let post_id = insert_post(&pool, user_id, "flip me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     apply_vote(&pool, post_id, user_id, "up").await.unwrap();
     apply_vote(&pool, post_id, user_id, "down").await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.upvotes, 0);
     assert_eq!(post.downvotes, 1);
 }
@@ -276,7 +298,7 @@ async fn remove_vote_decrements_count(pool: PgPool) {
     let post_id = insert_post(&pool, user_id, "unvote me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     apply_vote(&pool, post_id, user_id, "up").await.unwrap();
     remove_vote(&pool, post_id, user_id).await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.upvotes, 0);
 }
 
@@ -285,7 +307,7 @@ async fn remove_vote_is_idempotent(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     let post_id = insert_post(&pool, user_id, "no vote", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     remove_vote(&pool, post_id, user_id).await.unwrap();
-    let post = get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    let post = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
     assert_eq!(post.upvotes, 0);
 }
 
@@ -296,7 +318,7 @@ async fn soft_delete_hides_post(pool: PgPool) {
     let user_id = seed_user(&pool).await;
     let post_id = insert_post(&pool, user_id, "delete me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     soft_delete_post(&pool, post_id, user_id).await.unwrap();
-    let err = get_post_by_id(&pool, post_id, user_id).await.unwrap_err();
+    let err = get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap_err();
     assert!(matches!(err, AppError::NotFound));
 }
 
@@ -330,7 +352,7 @@ async fn restore_makes_post_accessible(pool: PgPool) {
     let post_id = insert_post(&pool, user_id, "restore me", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     soft_delete_post(&pool, post_id, user_id).await.unwrap();
     restore_post(&pool, post_id, user_id).await.unwrap();
-    get_post_by_id(&pool, post_id, user_id).await.unwrap();
+    get_post_by_id(&pool, post_id, user_id, LAT, LNG).await.unwrap();
 }
 
 #[sqlx::test]

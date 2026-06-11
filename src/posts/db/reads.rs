@@ -119,12 +119,19 @@ pub async fn get_feed_posts(
 
 // ── Single post ───────────────────────────────────────────────────────────────
 
-pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid) -> Result<Post, AppError> {
+pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller_id: Uuid, lat: f64, lng: f64) -> Result<Post, AppError> {
     let mut qb = QueryBuilder::new("");
     push_post_select(&mut qb, caller_id);
     qb.push(" WHERE p.id = ");
     qb.push_bind(post_id);
     push_visibility_filter(&mut qb, caller_id);
+    qb.push(" AND (p.user_id = ");
+    qb.push_bind(caller_id);
+    qb.push(" OR ST_DWithin(p.location::geography, ST_SetSRID(ST_MakePoint(");
+    qb.push_bind(lng);
+    qb.push(", ");
+    qb.push_bind(lat);
+    qb.push(format!("), 4326)::geography, {})))", READABLE_RADIUS_M));
 
     qb.build_query_as().fetch_one(pool).await.map_err(|e| match e {
         sqlx::Error::RowNotFound => AppError::NotFound,

@@ -12,14 +12,12 @@ use crate::{
     state::AppState,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use super::geo::haversine_m;
 use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters, get_feed_changed,
         get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
         get_post_stats, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
-        READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
@@ -351,8 +349,7 @@ async fn feed_changed(
     responses(
         (status = 200, description = "Post", body = Post),
         (status = 401, description = "Unauthorized"),
-        (status = 403, description = "Outside readable radius"),
-        (status = 404, description = "Not found"),
+        (status = 404, description = "Not found or outside readable radius"),
     )
 )]
 async fn get_post(
@@ -362,13 +359,7 @@ async fn get_post(
     Query(params): Query<GetPostQuery>,
 ) -> Result<Json<Post>, AppError> {
     validate_coords(params.lat, params.lng)?;
-    let post = get_post_by_id(&state.pool, id, auth.user_id).await?;
-    // Post authors can read their own post from anywhere.
-    if auth.user_id != post.user_id {
-        if haversine_m(params.lat, params.lng, post.lat, post.lng) > READABLE_RADIUS_M {
-            return Err(AppError::Forbidden);
-        }
-    }
+    let post = get_post_by_id(&state.pool, id, auth.user_id, params.lat, params.lng).await?;
     Ok(Json(post))
 }
 
