@@ -4,9 +4,10 @@ Performance baselines and optimisation experiments for the backend hot paths. Ea
 is one markdown note (copy `TEMPLATE.md`) recording the plan, latencies, the **single** change
 made, and the result.
 
-Hot paths tracked: post reads (**feed**, **map**, **discovery**, **single post**, **stats**,
-**comments**), profile/social reads (**/me**, **profile**, **user-posts**, **search**, **friends**,
-**friend-requests**, **drafts**), and the **vote write**.
+Hot paths tracked: post reads (**discovery**, **discovery/changed**, **single post**, **stats**,
+**comments**, **points**, **points/changed**, **points/stats**, **by-ids**), profile/social reads
+(**/me**, **profile**, **user-posts**, **search**, **friends**, **friend-requests**, **drafts**,
+**me/posts**, **me/deleted**), and writes (**vote**, **by-ids**).
 
 `bench.sh` runs the whole suite in one shot (fixed request count by default — set `DURATION=…` for
 time-bounded mode when chasing a specific path). The discovery concurrency sweep lives separately in
@@ -39,6 +40,12 @@ cargo run --release --bin loadgen -- --truncate
 ```
 `loadgen` runs `ANALYZE` at the end, so planner stats are fresh.
 
+To add a private location anchor (e.g. your home), add it to `.env` (gitignored) — never committed:
+```
+LOADGEN_EXTRA_ANCHORS=Home:51.1234:-0.5678
+```
+Multiple anchors: semicolon-separated (`Home:51.12:-0.56;Office:51.50:-0.13`).
+
 ---
 
 ## Getting the pieces you need
@@ -52,16 +59,16 @@ TOKEN=$(curl -s -X POST 127.0.0.1:3000/auth/login \
 
 **Representative params** — use *real dense cells* from the loaded data rather than guessing:
 ```sql
--- densest resolution-12 cells (use one as the feed `cell` param):
-SELECT h3_r12, count(*) FROM posts WHERE published_at IS NOT NULL
-GROUP BY h3_r12 ORDER BY count(*) DESC LIMIT 5;
+-- densest h3_r9 cells (use the centre lat/lng of one as your test coords):
+SELECT h3_r9, count(*) FROM posts WHERE published_at IS NOT NULL
+GROUP BY h3_r9 ORDER BY count(*) DESC LIMIT 5;
 ```
 For `lat`/`lng`, use an anchor centre — e.g. Soho `51.5130 / -0.1310` (anchors are listed in
-`src/bin/seed.rs`). Grab a real post id for the single-post path:
+`src/bin/loadgen.rs`). Grab a real post id for the single-post path:
 `SELECT id FROM posts WHERE published_at IS NOT NULL LIMIT 1;`
 
-**The actual SQL a query emits** (for `EXPLAIN`) — the feed/map/discovery SQL is built
-dynamically, so capture what's really sent rather than reconstructing it. Run the server with
+**The actual SQL a query emits** (for `EXPLAIN`) — queries are built dynamically, so capture
+what's really sent rather than reconstructing it. Run the server with
 sqlx query logging on:
 ```sh
 RUST_LOG=sqlx::query=debug PORT=3000 cargo run --release
@@ -83,14 +90,6 @@ EXPLAIN (ANALYZE, BUFFERS) <paste the query with bind values substituted>;
 ### oha commands (server on :3000)
 
 ```sh
-# feed
-oha -n 2000 -c 20 -H "Authorization: Bearer $TOKEN" \
-  "http://127.0.0.1:3000/posts/feed?resolution=12&cell=$CELL&lat=51.5130&lng=-0.1310&sort=score&limit=50"
-
-# map
-oha -n 2000 -c 20 -H "Authorization: Bearer $TOKEN" \
-  "http://127.0.0.1:3000/posts/map?resolution=12&cells=$CELL&lat=51.5130&lng=-0.1310&sort=score"
-
 # discovery
 oha -n 2000 -c 20 -H "Authorization: Bearer $TOKEN" \
   "http://127.0.0.1:3000/posts/discovery?lat=51.5130&lng=-0.1310"

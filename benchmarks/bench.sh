@@ -58,22 +58,39 @@ AUTH=(-H "Authorization: Bearer $TOKEN")
 # profile / user-posts endpoints query a user with in-range content.
 IFS=$'\t' read -r CELL POST_ID LAT LNG TARGET_USER < <(psql "$DATABASE_URL" -tA -F$'\t' -c "
   WITH dense AS (
-    SELECT h3_r12 FROM posts WHERE published_at IS NOT NULL
-    GROUP BY h3_r12 ORDER BY count(*) DESC LIMIT 1)
-  SELECT p.h3_r12, p.id, ST_Y(p.location), ST_X(p.location), p.user_id
-  FROM posts p JOIN dense d ON p.h3_r12 = d.h3_r12
+    SELECT h3_r9 FROM posts WHERE published_at IS NOT NULL
+    GROUP BY h3_r9 ORDER BY count(*) DESC LIMIT 1)
+  SELECT p.h3_r9, p.id, ST_Y(p.location), ST_X(p.location), p.user_id
+  FROM posts p JOIN dense d ON p.h3_r9 = d.h3_r9
   WHERE p.published_at IS NOT NULL LIMIT 1;")
 [ -n "${CELL:-}" ] || { echo "no posts found — run loadgen first"; exit 1; }
 echo "→ cell=$CELL  post=$POST_ID  lat=$LAT  lng=$LNG  target_user=$TARGET_USER"
 
+# SINCE: 1 hour ago (via DB clock to avoid local clock-skew issues).
+# Used by delta endpoints as a realistic steady-state poll window.
+SINCE="$(psql "$DATABASE_URL" -tAc "SELECT to_char(now() - interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")"
+echo "→ since=$SINCE"
+
+# BY_IDS_BODY: JSON body for POST /posts/by-ids — 20 real IDs from the dense cell.
+BY_IDS_BODY="$(psql "$DATABASE_URL" -tAc "
+  SELECT json_build_object(
+    'lat', $LAT::float,
+    'lng', $LNG::float,
+    'ids', json_agg(id)
+  )
+  FROM (SELECT id FROM posts WHERE h3_r9 = '$CELL' AND published_at IS NOT NULL LIMIT 20) t")"
+
 # endpoint URLs (reused by probe + load)
 # posts
-FEED="$BASE_URL/posts/feed?resolution=12&cell=$CELL&lat=$LAT&lng=$LNG&sort=score&limit=50"
-MAP="$BASE_URL/posts/map?resolution=12&cells=$CELL&lat=$LAT&lng=$LNG&sort=score"
 DISCOVERY="$BASE_URL/posts/discovery?lat=$LAT&lng=$LNG"
+DISC_CHANGED="$BASE_URL/posts/discovery/changed?lat=$LAT&lng=$LNG&prev_lat=$LAT&prev_lng=$LNG&since=$SINCE"
 SINGLE="$BASE_URL/posts/$POST_ID?lat=$LAT&lng=$LNG"
 STATS="$BASE_URL/posts/stats?ids=$POST_ID"
 COMMENTS="$BASE_URL/posts/$POST_ID/comments"
+POINTS="$BASE_URL/posts/points?lat=$LAT&lng=$LNG"
+POINTS_CHANGED="$BASE_URL/posts/points/changed?lat=$LAT&lng=$LNG&prev_lat=$LAT&prev_lng=$LNG&since=$SINCE"
+POINTS_STATS="$BASE_URL/posts/points/stats?lat=$LAT&lng=$LNG&since=$SINCE"
+BY_IDS="$BASE_URL/posts/by-ids"
 VOTE="$BASE_URL/posts/$POST_ID/vote"
 # profiles / social
 ME="$BASE_URL/me"
@@ -84,30 +101,38 @@ FRIENDS="$BASE_URL/me/friends"
 REQ_IN="$BASE_URL/me/friend-requests/incoming"
 REQ_OUT="$BASE_URL/me/friend-requests/outgoing"
 DRAFTS="$BASE_URL/me/drafts"
+ME_POSTS="$BASE_URL/me/posts?limit=50"
+ME_DELETED="$BASE_URL/me/posts/deleted"
 
 # ── Phase 1: single-request probe (uncontended latency) ──────────────────────
 # One warmup request (discarded), then one timed — so this is the warm, c=1 cost.
 echo ""
 echo "── probe (single request, warm) ──"
-probe() { # name url
-  curl -s -o /dev/null "${AUTH[@]}" "$2" || true                     # warmup
-  local t; t=$(curl -s -o /dev/null -w "%{time_total}" "${AUTH[@]}" "$2" || echo "ERR")
-  printf "  %-14s %ss\n" "$1" "$t"
+probe() { # name url [extra curl args...]
+  local name="$1" url="$2"; shift 2
+  curl -s -o /dev/null "${AUTH[@]}" "$@" "$url" || true              # warmup
+  local t; t=$(curl -s -o /dev/null -w "%{time_total}" "${AUTH[@]}" "$@" "$url" || echo "ERR")
+  printf "  %-16s %ss\n" "$name" "$t"
 }
-probe feed       "$FEED"
-probe map        "$MAP"
-probe discovery  "$DISCOVERY"
-probe singlepost "$SINGLE"
-probe stats      "$STATS"
-probe comments   "$COMMENTS"
-probe me         "$ME"
-probe profile    "$PROFILE"
-probe userposts  "$USERPOSTS"
-probe search     "$SEARCH"
-probe friends    "$FRIENDS"
-probe req_in     "$REQ_IN"
-probe req_out    "$REQ_OUT"
-probe drafts     "$DRAFTS"
+probe discovery     "$DISCOVERY"
+probe disc_changed  "$DISC_CHANGED"
+probe singlepost    "$SINGLE"
+probe stats         "$STATS"
+probe comments      "$COMMENTS"
+probe points        "$POINTS"
+probe points_chg    "$POINTS_CHANGED"
+probe points_stats  "$POINTS_STATS"
+probe by_ids        "$BY_IDS" -m POST -H "Content-Type: application/json" -d "$BY_IDS_BODY"
+probe me            "$ME"
+probe profile       "$PROFILE"
+probe userposts     "$USERPOSTS"
+probe search        "$SEARCH"
+probe friends       "$FRIENDS"
+probe req_in        "$REQ_IN"
+probe req_out       "$REQ_OUT"
+probe drafts        "$DRAFTS"
+probe me_posts      "$ME_POSTS"
+probe me_deleted    "$ME_DELETED"
 
 # ── pg_stat_statements reset (best-effort) ───────────────────────────────────
 HAS_PGSS="$(psql "$DATABASE_URL" -tAc "SELECT 1 FROM pg_extension WHERE extname='pg_stat_statements'" || true)"
@@ -127,23 +152,28 @@ load() { # name url [extra oha args...]
   printf "  %-14s %2ds   req/s=%-6s avg=%-10s slowest=%s\n" "$name" "$((SECONDS-start))" "$rps" "$avg" "$slow"
 }
 # posts (reads)
-load feed       "$FEED"
-load map        "$MAP"
-load discovery  "$DISCOVERY"
-load singlepost "$SINGLE"
-load stats      "$STATS"
-load comments   "$COMMENTS"
+load discovery     "$DISCOVERY"
+load disc_changed  "$DISC_CHANGED"
+load singlepost    "$SINGLE"
+load stats         "$STATS"
+load comments      "$COMMENTS"
+load points        "$POINTS"
+load points_chg    "$POINTS_CHANGED"
+load points_stats  "$POINTS_STATS"
 # profiles / social (reads)
-load me         "$ME"
-load profile    "$PROFILE"
-load userposts  "$USERPOSTS"
-load search     "$SEARCH"
-load friends    "$FRIENDS"
-load req_in     "$REQ_IN"
-load req_out    "$REQ_OUT"
-load drafts     "$DRAFTS"
+load me            "$ME"
+load profile       "$PROFILE"
+load userposts     "$USERPOSTS"
+load search        "$SEARCH"
+load friends       "$FRIENDS"
+load req_in        "$REQ_IN"
+load req_out       "$REQ_OUT"
+load drafts        "$DRAFTS"
+load me_posts      "$ME_POSTS"
+load me_deleted    "$ME_DELETED"
 # writes
-load vote       "$VOTE" -m POST -H "Content-Type: application/json" -d '{"direction":"up"}'
+load by_ids        "$BY_IDS" -m POST -H "Content-Type: application/json" -d "$BY_IDS_BODY"
+load vote          "$VOTE"   -m POST -H "Content-Type: application/json" -d '{"direction":"up"}'
 
 # ── pg_stat_statements top queries ───────────────────────────────────────────
 if [ "$HAS_PGSS" = "1" ]; then
