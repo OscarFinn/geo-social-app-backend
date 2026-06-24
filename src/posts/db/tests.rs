@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use h3o::{LatLng, Resolution};
 use sqlx::{PgPool, Row};
 use crate::error::AppError;
-use super::super::models::{EditPostRequest, FeedCursor, PostFilter, PostType, SortOrder, Visibility};
+use super::super::models::{EditPostRequest, PostFilter, PostType, Visibility};
 
 async fn seed_user(pool: &PgPool) -> Uuid {
     sqlx::query(
@@ -105,168 +105,6 @@ async fn get_post_by_id_author_can_read_from_outside_range(pool: PgPool) {
     let far_lng = -0.1278;
     let post = get_post_by_id(&pool, post_id, author, far_lat, far_lng).await.unwrap();
     assert_eq!(post.body, "my post");
-}
-
-// ── map ───────────────────────────────────────────────────────────────────
-
-#[sqlx::test]
-async fn get_map_posts_returns_one_per_cell(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
-    let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
-        .await.unwrap();
-
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].post_count, 2);
-    assert!(results[0].top_post_image.is_none());
-}
-
-#[sqlx::test]
-async fn get_map_posts_excludes_deleted(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    soft_delete_post(&pool, id_a, user_id).await.unwrap();
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Twelve).to_string();
-    let results = get_map_posts(&pool, 12, &[cell], LAT, LNG, &no_filter(), SortOrder::Score, user_id, false)
-        .await.unwrap();
-
-    assert_eq!(results[0].post_count, 1);
-}
-
-// ── feed ──────────────────────────────────────────────────────────────────
-
-#[sqlx::test]
-async fn get_feed_posts_returns_full_posts(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    insert_post(&pool, user_id, "hello world", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
-        .await.unwrap();
-
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].body, "hello world");
-}
-
-#[sqlx::test]
-async fn get_feed_posts_ordered_by_score(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    let id_a = insert_post(&pool, user_id, "post a", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    let id_b = insert_post(&pool, user_id, "post b", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    apply_vote(&pool, id_b, user_id, "up").await.unwrap();
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false)
-        .await.unwrap();
-
-    assert_eq!(posts[0].id, id_b);
-    assert_eq!(posts[1].id, id_a);
-}
-
-#[sqlx::test]
-async fn get_feed_posts_sort_new(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    let id_old = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-01-01T12:00:00Z")).await;
-    let id_new = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-01T12:00:00Z")).await;
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::New, 50, None, user_id, false)
-        .await.unwrap();
-
-    assert_eq!(posts[0].id, id_new);
-    assert_eq!(posts[1].id, id_old);
-}
-
-#[sqlx::test]
-async fn get_feed_posts_month_filter(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    let june_id = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(
-        &pool, 14, &cell, LAT, LNG,
-        &PostFilter { from: None, to: None, months: Some(vec![6]) },
-        SortOrder::Score, 50, None, user_id, false,
-    ).await.unwrap();
-
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].id, june_id);
-}
-
-#[sqlx::test]
-async fn get_feed_posts_date_range_filter(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    let id_2024 = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2025-06-15T12:00:00Z")).await;
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(
-        &pool, 14, &cell, LAT, LNG,
-        &PostFilter {
-            from: Some(ts("2024-01-01T00:00:00Z")),
-            to:   Some(ts("2024-12-31T23:59:59Z")),
-            months: None,
-        },
-        SortOrder::Score, 50, None, user_id, false,
-    ).await.unwrap();
-
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].id, id_2024);
-}
-
-#[sqlx::test]
-async fn get_feed_posts_combined_filter(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2023-06-15T12:00:00Z")).await;
-    let june_2024 = seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
-
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(
-        &pool, 14, &cell, LAT, LNG,
-        &PostFilter {
-            from: Some(ts("2024-01-01T00:00:00Z")),
-            to:   Some(ts("2024-12-31T23:59:59Z")),
-            months: Some(vec![6]),
-        },
-        SortOrder::Score, 50, None, user_id, false,
-    ).await.unwrap();
-
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].id, june_2024);
-}
-
-#[sqlx::test]
-async fn get_feed_posts_pagination(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    for i in 0..5 {
-        insert_post(&pool, user_id, &format!("post {i}"), LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    }
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let page1 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, None, user_id, false)
-        .await.unwrap();
-    assert_eq!(page1.len(), 3);
-
-    let last = page1.last().unwrap();
-    let cursor = FeedCursor {
-        sort: SortOrder::Score,
-        score: Some(last.upvotes - last.downvotes),
-        published_at: last.published_at.expect("feed posts are published"),
-        id: last.id,
-    };
-    let page2 = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 3, Some(&cursor), user_id, false)
-        .await.unwrap();
-    assert_eq!(page2.len(), 2);
-
-    let all_ids: Vec<_> = page1.iter().chain(page2.iter()).map(|p| p.id).collect();
-    let unique: std::collections::HashSet<_> = all_ids.iter().collect();
-    assert_eq!(unique.len(), 5);
 }
 
 // ── votes ─────────────────────────────────────────────────────────────────
@@ -589,15 +427,6 @@ async fn get_my_drafts_excludes_other_users(pool: PgPool) {
     insert_post(&pool, user_a, "alice draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
     let drafts = get_my_drafts(&pool, user_b).await.unwrap();
     assert_eq!(drafts.len(), 0);
-}
-
-#[sqlx::test]
-async fn draft_not_visible_in_feed(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    insert_post(&pool, user_id, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
-    let cell = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Fourteen).to_string();
-    let posts = get_feed_posts(&pool, 14, &cell, LAT, LNG, &no_filter(), SortOrder::Score, 50, None, user_id, false).await.unwrap();
-    assert_eq!(posts.len(), 0);
 }
 
 // ── publish_draft ─────────────────────────────────────────────────────────

@@ -11,43 +11,26 @@ use crate::{
     error::AppError,
     state::AppState,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters, get_feed_changed,
-        get_feed_posts, get_map_posts, get_my_deleted_posts, get_my_drafts, get_my_posts,
+        apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
+        get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
         get_post_stats, get_posts_by_ids, hard_delete_post, insert_post, publish_draft,
         remove_vote, restore_post,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
-        DiscoveryQuery, DiscoveryResponse, EditPostRequest,
-        FeedChangedQuery, FeedChangedResult, FeedCursor, FeedQuery, FeedResponse, GetPostQuery,
-        MapPost, MapQuery, MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
+        DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
+        MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
         PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
-        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, SortOrder, StatsQuery, VoteRequest,
+        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, StatsQuery, VoteRequest,
     },
 };
-
-fn encode_cursor(cursor: &FeedCursor) -> String {
-    URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).unwrap())
-}
-
-fn decode_cursor(s: &str) -> Result<FeedCursor, AppError> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(s)
-        .map_err(|_| AppError::BadRequest("invalid cursor".into()))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|_| AppError::BadRequest("invalid cursor".into()))
-}
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_post))
-        .routes(routes!(map_posts))
-        .routes(routes!(feed))
-        .routes(routes!(feed_changed))
         .routes(routes!(stats))
         .routes(routes!(discovery))
         .routes(routes!(discovery_changed))
@@ -127,108 +110,6 @@ async fn create_post(
     Ok(Json(IdResponse { id: post_id }))
 }
 
-/// Map tiles — post counts and top post per H3 cell within the viewport. Requires bearer token.
-#[utoipa::path(
-    get,
-    path = "/posts/map",
-    tag = "Posts",
-    params(MapQuery),
-    responses(
-        (status = 200, description = "Map tiles", body = Vec<MapPost>),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
-    )
-)]
-async fn map_posts(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Query(params): Query<MapQuery>,
-) -> Result<Json<Vec<MapPost>>, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let cells: Vec<String> = params.cells
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .collect();
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let posts = get_map_posts(
-        &state.pool,
-        params.resolution,
-        &cells,
-        params.lat,
-        params.lng,
-        &filter,
-        params.sort,
-        auth.user_id,
-        params.friends_only,
-    )
-    .await?;
-    Ok(Json(posts))
-}
-
-/// Paginated post feed for a single H3 cell within 500 m. Requires bearer token.
-#[utoipa::path(
-    get,
-    path = "/posts/feed",
-    tag = "Posts",
-    params(FeedQuery),
-    responses(
-        (status = 200, description = "Feed page", body = FeedResponse),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
-    )
-)]
-async fn feed(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Query(params): Query<FeedQuery>,
-) -> Result<Json<FeedResponse>, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-
-    let cursor = params.cursor.as_deref().map(decode_cursor).transpose()?;
-
-    if let Some(ref c) = cursor {
-        if c.sort != params.sort {
-            return Err(AppError::BadRequest("cursor sort order does not match request".into()));
-        }
-    }
-
-    let limit = params.limit;
-    let posts = get_feed_posts(
-        &state.pool,
-        params.resolution,
-        &params.cell,
-        params.lat,
-        params.lng,
-        &filter,
-        params.sort,
-        limit,
-        cursor.as_ref(),
-        auth.user_id,
-        params.friends_only,
-    )
-    .await?;
-
-    let next_cursor = if posts.len() == limit as usize {
-        let last = posts.last().unwrap();
-        let score = match params.sort {
-            SortOrder::Score => Some(last.upvotes - last.downvotes),
-            SortOrder::New => None,
-        };
-        Some(encode_cursor(&FeedCursor {
-            sort: params.sort,
-            score,
-            // feed rows are always published; None only possible for drafts which never appear here
-            published_at: last.published_at.expect("feed posts are published"),
-            id: last.id,
-        }))
-    } else {
-        None
-    };
-
-    Ok(Json(FeedResponse { posts, next_cursor }))
-}
-
 /// Discovery clusters — aggregate public + friend post counts per H3 cell (500 m–5 km). Requires bearer token.
 #[utoipa::path(
     get,
@@ -306,36 +187,6 @@ async fn stats(
         .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
         .collect::<Result<_, _>>()?;
     let result = get_post_stats(&state.pool, &ids, auth.user_id).await?;
-    Ok(Json(result))
-}
-
-/// Check whether the feed has changed since a given timestamp. Requires bearer token.
-#[utoipa::path(
-    get,
-    path = "/posts/feed/changed",
-    tag = "Posts",
-    params(FeedChangedQuery),
-    responses(
-        (status = 200, description = "Change summary", body = FeedChangedResult),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
-    )
-)]
-async fn feed_changed(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    Query(params): Query<FeedChangedQuery>,
-) -> Result<Json<FeedChangedResult>, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let result = get_feed_changed(
-        &state.pool,
-        params.resolution,
-        &params.cell,
-        params.lat,
-        params.lng,
-        params.since,
-        auth.user_id,
-    ).await?;
     Ok(Json(result))
 }
 

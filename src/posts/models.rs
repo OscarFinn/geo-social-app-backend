@@ -27,7 +27,7 @@ pub enum Visibility {
 
 fn default_public() -> Visibility { Visibility::Public }
 
-/// Full post — returned by /posts/{id}, /posts/feed, /me/posts.
+/// Full post — returned by /posts/{id}, /me/posts, /posts/by-ids.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct Post {
     pub id: Uuid,
@@ -48,18 +48,6 @@ pub struct Post {
     pub user_vote: Option<String>,
     pub comment_count: i64,
     pub is_friend: bool,
-}
-
-/// Slim map tile — one per hex, returned by /posts/map.
-#[derive(Serialize, sqlx::FromRow, ToSchema)]
-pub struct MapPost {
-    pub cell_id: String,
-    /// Not returned by the query — set by the caller after fetching.
-    #[sqlx(skip)]
-    pub resolution: u8,
-    pub post_count: i64,
-    pub top_post_id: Uuid,
-    pub top_post_image: Option<String>,
 }
 
 /// Aggregate cluster — returned by /posts/discovery.
@@ -110,32 +98,7 @@ pub struct DeletedPostSummary {
     pub deleted_at: DateTime<Utc>,
 }
 
-/// Paginated feed response.
-#[derive(Serialize, ToSchema)]
-pub struct FeedResponse {
-    pub posts: Vec<Post>,
-    pub next_cursor: Option<String>,
-}
-
-/// Opaque cursor encoding the position of the last seen post in the feed.
-/// Serialised to base64 JSON — clients treat it as a black box.
-#[derive(Serialize, Deserialize)]
-pub struct FeedCursor {
-    pub sort: SortOrder,
-    pub score: Option<i32>,
-    pub published_at: DateTime<Utc>,
-    pub id: Uuid,
-}
-
-// ── Filtering and sorting ─────────────────────────────────────────────────────
-
-#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SortOrder {
-    #[default]
-    Score,
-    New,
-}
+// ── Filtering ─────────────────────────────────────────────────────────────────
 
 /// Additive time filter passed to DB functions.
 /// - months only  → those calendar months across all years
@@ -194,41 +157,6 @@ impl VoteDirection {
 // ── Query param structs ───────────────────────────────────────────────────────
 
 #[derive(Deserialize, IntoParams)]
-pub struct MapQuery {
-    pub resolution: u8,
-    /// Comma-separated H3 cell IDs from the client viewport.
-    pub cells: String,
-    pub lat: f64,
-    pub lng: f64,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    /// Comma-separated month numbers 1–12, e.g. "6,7,8" for summer.
-    pub months: Option<String>,
-    #[serde(default)]
-    pub sort: SortOrder,
-    #[serde(default)]
-    pub friends_only: bool,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct FeedQuery {
-    pub resolution: u8,
-    pub cell: String,
-    pub lat: f64,
-    pub lng: f64,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    pub months: Option<String>,
-    #[serde(default)]
-    pub sort: SortOrder,
-    #[serde(default = "default_limit")]
-    pub limit: u32,
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub friends_only: bool,
-}
-
-#[derive(Deserialize, IntoParams)]
 pub struct GetPostQuery {
     pub lat: f64,
     pub lng: f64,
@@ -268,22 +196,6 @@ pub struct MyPostsQuery {
 pub struct StatsQuery {
     /// Comma-separated post UUIDs.
     pub ids: String,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct FeedChangedQuery {
-    pub resolution: u8,
-    pub cell: String,
-    pub lat: f64,
-    pub lng: f64,
-    pub since: DateTime<Utc>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct FeedChangedResult {
-    pub added_count: i64,
-    pub stats_changed: Vec<Uuid>,
-    pub next_since: DateTime<Utc>,
 }
 
 // ── /posts/points ─────────────────────────────────────────────────────────────

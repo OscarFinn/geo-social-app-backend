@@ -7,115 +7,10 @@ use super::{
     push_st_dwithin, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
-use super::super::geo::{lat_lng_to_cells, resolution_to_column};
+use super::super::geo::lat_lng_to_cells;
 use super::super::models::{
-    DeletedPostSummary, DiscoveryCluster, FeedChangedResult, FeedCursor,
-    MapPost, PointStats, Post, PostFilter, PostPoint, PostStats, SortOrder,
+    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostPoint, PostStats,
 };
-
-// ── Map view ──────────────────────────────────────────────────────────────────
-
-/// Returns one slim tile per H3 cell. The tile includes a count of in-range posts
-/// (via window function) and the top post's thumbnail image (ST_DWithin enforces
-/// the 500m boundary so the thumbnail is always accessible to the caller).
-pub async fn get_map_posts(
-    pool: &PgPool,
-    resolution: u8,
-    cells: &[String],
-    lat: f64,
-    lng: f64,
-    filter: &PostFilter,
-    sort: SortOrder,
-    caller_id: Uuid,
-    friends_only: bool,
-) -> Result<Vec<MapPost>, AppError> {
-    let col = resolution_to_column(resolution)?;
-    let order_expr = match sort {
-        SortOrder::Score => "p.upvotes - p.downvotes DESC",
-        SortOrder::New => "p.published_at DESC",
-    };
-
-    let mut qb = QueryBuilder::new(format!(
-        "SELECT DISTINCT ON (p.{col})
-                p.{col} AS cell_id,
-                p.id AS top_post_id,
-                COUNT(*) OVER (PARTITION BY p.{col}) AS post_count,
-                p.image_url AS top_post_image
-         FROM posts p
-         WHERE p.{col} = ANY("
-    ));
-    qb.push_bind(cells);
-    qb.push(")");
-    push_visibility_filter(&mut qb, caller_id);
-    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
-    push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
-    qb.push(format!(" ORDER BY p.{col}, {order_expr}"));
-
-    let mut posts: Vec<MapPost> = qb.build_query_as().fetch_all(pool).await?;
-    for p in &mut posts { p.resolution = resolution; }
-    Ok(posts)
-}
-
-// ── Feed (list view) ──────────────────────────────────────────────────────────
-
-/// Returns full posts for a single H3 cell at any resolution, paginated.
-/// ST_DWithin enforces the 500m boundary precisely.
-pub async fn get_feed_posts(
-    pool: &PgPool,
-    resolution: u8,
-    cell: &str,
-    lat: f64,
-    lng: f64,
-    filter: &PostFilter,
-    sort: SortOrder,
-    limit: u32,
-    cursor: Option<&FeedCursor>,
-    caller_id: Uuid,
-    friends_only: bool,
-) -> Result<Vec<Post>, AppError> {
-    let col = resolution_to_column(resolution)?;
-    let order_expr = match sort {
-        SortOrder::Score => "p.upvotes - p.downvotes DESC, p.published_at DESC, p.id DESC",
-        SortOrder::New => "p.published_at DESC, p.id DESC",
-    };
-
-    let mut qb = QueryBuilder::new("");
-    push_post_select(&mut qb, caller_id);
-    qb.push(format!(" WHERE p.{col} = "));
-    qb.push_bind(cell);
-    push_visibility_filter(&mut qb, caller_id);
-    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
-    push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller_id); }
-
-    if let Some(c) = cursor {
-        match sort {
-            SortOrder::Score => {
-                let score = c.score.unwrap_or(0);
-                qb.push(" AND (p.upvotes - p.downvotes, p.published_at, p.id) < (");
-                qb.push_bind(score);
-                qb.push(", ");
-                qb.push_bind(c.published_at);
-                qb.push(", ");
-                qb.push_bind(c.id);
-                qb.push(")");
-            }
-            SortOrder::New => {
-                qb.push(" AND (p.published_at, p.id) < (");
-                qb.push_bind(c.published_at);
-                qb.push(", ");
-                qb.push_bind(c.id);
-                qb.push(")");
-            }
-        }
-    }
-
-    qb.push(format!(" ORDER BY {order_expr} LIMIT "));
-    qb.push_bind(limit as i64);
-
-    Ok(qb.build_query_as().fetch_all(pool).await?)
-}
 
 // ── Single post ───────────────────────────────────────────────────────────────
 
@@ -332,52 +227,6 @@ pub async fn get_post_stats(
     push_visibility_filter(&mut qb, caller_id);
 
     Ok(qb.build_query_as().fetch_all(pool).await?)
-}
-
-// ── Feed changed ──────────────────────────────────────────────────────────────
-
-pub async fn get_feed_changed(
-    pool: &PgPool,
-    resolution: u8,
-    cell: &str,
-    lat: f64,
-    lng: f64,
-    since: chrono::DateTime<chrono::Utc>,
-    caller_id: Uuid,
-) -> Result<FeedChangedResult, AppError> {
-    // Capture next_since server-side so the client never relies on its own clock.
-    let next_since = chrono::Utc::now();
-
-    let col = resolution_to_column(resolution)?;
-
-    // Count of posts published after `since` in this cell — drives the "N new posts" banner.
-    let mut added_qb = QueryBuilder::new(format!(
-        "SELECT COUNT(*) FROM posts p WHERE p.{col} = "
-    ));
-    added_qb.push_bind(cell);
-    push_visibility_filter(&mut added_qb, caller_id);
-    added_qb.push(" AND p.published_at > ");
-    added_qb.push_bind(since);
-    push_st_dwithin(&mut added_qb, lat, lng, READABLE_RADIUS_M);
-
-    let added_count: i64 = added_qb.build_query_scalar().fetch_one(pool).await?;
-
-    // IDs of active posts whose engagement changed after `since` (excludes new posts).
-    let mut stats_qb = QueryBuilder::new(format!(
-        "SELECT p.id FROM posts p WHERE p.{col} = "
-    ));
-    stats_qb.push_bind(cell);
-    push_visibility_filter(&mut stats_qb, caller_id);
-    stats_qb.push(" AND p.published_at <= ");
-    stats_qb.push_bind(since);
-    stats_qb.push(" AND p.engagement_at > ");
-    stats_qb.push_bind(since);
-    push_st_dwithin(&mut stats_qb, lat, lng, READABLE_RADIUS_M);
-
-    let stats_changed: Vec<Uuid> = stats_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("id")).collect();
-
-    Ok(FeedChangedResult { added_count, stats_changed, next_since })
 }
 
 // ── Author's own posts ────────────────────────────────────────────────────────
