@@ -32,21 +32,15 @@ async fn seed_user_named(pool: &PgPool, name: &str) -> Uuid {
 }
 
 async fn seed_post_at(pool: &PgPool, user_id: Uuid, lat: f64, lng: f64, ts: DateTime<Utc>) -> Uuid {
-    let ll = LatLng::new(lat, lng).unwrap();
-    let h3_r9  = ll.to_cell(Resolution::Nine).to_string();
-    let h3_r10 = ll.to_cell(Resolution::Ten).to_string();
-    let h3_r11 = ll.to_cell(Resolution::Eleven).to_string();
-    let h3_r12 = ll.to_cell(Resolution::Twelve).to_string();
-    let h3_r13 = ll.to_cell(Resolution::Thirteen).to_string();
-    let h3_r14 = ll.to_cell(Resolution::Fourteen).to_string();
+    let h3_r9 = LatLng::new(lat, lng).unwrap().to_cell(Resolution::Nine).to_string();
     let wkt = format!("POINT({lng} {lat})");
     sqlx::query(
-        "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, pinned_at, published_at)
-         VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $5, $6, $7, $8, $9, $9)
+        "INSERT INTO posts (user_id, body, location, h3_r9, pinned_at, published_at)
+         VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $4)
          RETURNING id",
     )
     .bind(user_id).bind(&wkt)
-    .bind(&h3_r9).bind(&h3_r10).bind(&h3_r11).bind(&h3_r12).bind(&h3_r13).bind(&h3_r14)
+    .bind(&h3_r9)
     .bind(ts)
     .fetch_one(pool).await.unwrap().get("id")
 }

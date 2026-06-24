@@ -57,6 +57,7 @@ struct Config {
     posts: usize,
     seed: u64,
     truncate: bool,
+    around: Option<String>,
 }
 
 impl Config {
@@ -65,6 +66,7 @@ impl Config {
         let mut posts = DEFAULT_POSTS;
         let mut seed = DEFAULT_SEED;
         let mut truncate = false;
+        let mut around = None;
 
         let args: Vec<String> = std::env::args().collect();
         let mut i = 1;
@@ -83,12 +85,16 @@ impl Config {
                     seed = args[i].parse().expect("--seed must be a u64");
                 }
                 "--truncate" => truncate = true,
+                "--around" => {
+                    i += 1;
+                    around = Some(args[i].clone());
+                }
                 other => eprintln!("unknown arg: {other}"),
             }
             i += 1;
         }
 
-        Config { users, posts, seed, truncate }
+        Config { users, posts, seed, truncate, around }
     }
 }
 
@@ -176,7 +182,7 @@ struct Post {
     body: String,
     lat: f64,
     lng: f64,
-    h3: [String; 6],
+    h3_r9: String,
     image_url: Option<String>,
     post_type: &'static str,   // 'camera' | 'album' | 'text_only'
     visibility: &'static str,  // 'public' | 'friends' | 'private'
@@ -240,10 +246,11 @@ const BIOS: &[&str] = &[
 // (user0) always has non-empty /me/friend-requests lists.
 const GUARANTEED_REQ_USERS: usize = 16;
 
-fn generate_users(cfg: &Config, rng: &mut StdRng) -> Vec<User> {
+fn generate_users(cfg: &Config, rng: &mut StdRng, anchors: &[(&str, f64, f64)], pinned_anchor: Option<usize>, offset: usize) -> Vec<User> {
     let now = Utc::now();
     (0..cfg.users)
         .map(|i| {
+            let n = offset + i;
             let display_name = (rng.r#gen::<f64>() < 0.70).then(|| {
                 format!(
                     "{} {}",
@@ -254,15 +261,15 @@ fn generate_users(cfg: &Config, rng: &mut StdRng) -> Vec<User> {
             let bio =
                 (rng.r#gen::<f64>() < 0.40).then(|| BIOS[rng.gen_range(0..BIOS.len())].to_string());
             let avatar_url = (rng.r#gen::<f64>() < 0.30)
-                .then(|| format!("https://picsum.photos/seed/av{i}/200/200"));
+                .then(|| format!("https://picsum.photos/seed/av{n}/200/200"));
             User {
                 id: Uuid::new_v4(),
-                username: format!("user{i}"),
-                email: format!("user{i}@example.com"),
+                username: format!("user{n}"),
+                email: format!("user{n}@example.com"),
                 display_name,
                 bio,
                 avatar_url,
-                anchor_idx: rng.gen_range(0..ANCHORS.len()),
+                anchor_idx: pinned_anchor.unwrap_or_else(|| rng.gen_range(0..anchors.len())),
                 // Random created_at within last 3 years (unused field but realistic)
                 created_at: now - Duration::seconds(rng.gen_range(0..3 * 365 * 86400)),
             }
@@ -270,7 +277,7 @@ fn generate_users(cfg: &Config, rng: &mut StdRng) -> Vec<User> {
         .collect()
 }
 
-fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
+fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User], anchors: &[(&str, f64, f64)]) -> Vec<Post> {
     let now = Utc::now();
     let two_years_secs = 2 * 365 * 86400i64;
 
@@ -281,7 +288,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
     (0..cfg.posts)
         .map(|i| {
             let user = &users[rng.gen_range(0..users.len())];
-            let (_, anchor_lat, anchor_lng) = ANCHORS[user.anchor_idx];
+            let (_, anchor_lat, anchor_lng) = anchors[user.anchor_idx];
 
             // Gaussian jitter in metres → degrees
             let sigma_lat = SIGMA_M / 111_320.0;
@@ -291,7 +298,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
             let lat = anchor_lat + norm_lat.sample(rng);
             let lng = anchor_lng + norm_lng.sample(rng);
 
-            let h3 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
+            let h3_r9 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
 
             let pt_idx = weighted(rng, &post_type_weights);
             let post_type = ["text_only", "camera", "album"][pt_idx];
@@ -343,7 +350,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
                 body,
                 lat,
                 lng,
-                h3,
+                h3_r9,
                 image_url,
                 post_type,
                 visibility,
@@ -432,10 +439,10 @@ fn generate_comments(rng: &mut StdRng, users: &[User], posts: &[Post]) -> Vec<Co
     comments
 }
 
-fn generate_friendships(rng: &mut StdRng, users: &[User]) -> Vec<Friendship> {
+fn generate_friendships(rng: &mut StdRng, users: &[User], anchors: &[(&str, f64, f64)]) -> Vec<Friendship> {
     let now = Utc::now();
     // Group user indices by anchor for same-anchor bias
-    let mut by_anchor: Vec<Vec<usize>> = vec![Vec::new(); ANCHORS.len()];
+    let mut by_anchor: Vec<Vec<usize>> = vec![Vec::new(); anchors.len()];
     for (i, u) in users.iter().enumerate() {
         by_anchor[u.anchor_idx].push(i);
     }
@@ -566,9 +573,7 @@ fn posts_stage_copy_row(buf: &mut String, p: &Post) {
     col_str(buf, &p.user_id.to_string());
     col_str(buf, &p.body);
     write!(buf, "{}\t{}\t", p.lat, p.lng).unwrap();
-    for cell in &p.h3 {
-        col_str(buf, cell);
-    }
+    col_str(buf, &p.h3_r9);
     col_opt_str(buf, p.image_url.as_deref());
     col_str(buf, p.post_type);
     col_str(buf, p.visibility);
@@ -648,9 +653,38 @@ async fn main() -> anyhow::Result<()> {
     let cfg = Config::from_args();
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
 
+    // Extra anchors from .env (gitignored): LOADGEN_EXTRA_ANCHORS=Name:lat:lng;Name2:lat2:lng2
+    let mut extra_anchors: Vec<(String, f64, f64)> = Vec::new();
+    if let Ok(raw) = std::env::var("LOADGEN_EXTRA_ANCHORS") {
+        for part in raw.split(';').filter(|s| !s.trim().is_empty()) {
+            let fields: Vec<&str> = part.splitn(3, ':').collect();
+            match fields.as_slice() {
+                [name, lat, lng] => {
+                    let lat = lat.trim().parse::<f64>().expect("LOADGEN_EXTRA_ANCHORS: invalid lat");
+                    let lng = lng.trim().parse::<f64>().expect("LOADGEN_EXTRA_ANCHORS: invalid lng");
+                    extra_anchors.push((name.trim().to_string(), lat, lng));
+                }
+                _ => panic!("LOADGEN_EXTRA_ANCHORS: expected Name:lat:lng, got {part:?}"),
+            }
+        }
+    }
+    let extra_refs: Vec<(&str, f64, f64)> = extra_anchors.iter().map(|(n, lat, lng)| (n.as_str(), *lat, *lng)).collect();
+    let anchors: Vec<(&str, f64, f64)> = ANCHORS.iter().copied().chain(extra_refs).collect();
+
+    let pinned_anchor = cfg.around.as_deref().map(|name| {
+        anchors
+            .iter()
+            .position(|(n, _, _)| n.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| {
+                let names: Vec<&str> = anchors.iter().map(|(n, _, _)| *n).collect();
+                panic!("--around {name:?} not found; available: {}", names.join(", "))
+            })
+    });
+
     println!(
-        "loadgen: {} users / {} posts / seed {} / truncate={}",
-        cfg.users, cfg.posts, cfg.seed, cfg.truncate
+        "loadgen: {} users / {} posts / seed {} / truncate={} / anchors={}{}",
+        cfg.users, cfg.posts, cfg.seed, cfg.truncate, anchors.len(),
+        pinned_anchor.map(|i| format!(" / around={}", anchors[i].0)).unwrap_or_default(),
     );
 
     let total_start = Instant::now();
@@ -658,6 +692,24 @@ async fn main() -> anyhow::Result<()> {
     // ── Pool ────────────────────────────────────────────────────────────────
     let pool = PgPoolOptions::new().max_connections(2).connect(&url).await?;
     let mut conn = pool.acquire().await?;
+
+    // ── User offset ──────────────────────────────────────────────────────────
+    // When not truncating, find the next available userN index so additive runs
+    // don't collide with existing usernames.
+    let user_offset: usize = if cfg.truncate {
+        0
+    } else {
+        let (max,): (Option<i64>,) = sqlx::query_as(
+            "SELECT MAX(SUBSTRING(username FROM 5)::bigint) FROM users WHERE username ~ '^user[0-9]+$'"
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        let offset = max.map(|n| n as usize + 1).unwrap_or(0);
+        if offset > 0 {
+            println!("→ additive run: users will start at user{offset}");
+        }
+        offset
+    };
 
     // ── Single Argon2 hash ───────────────────────────────────────────────────
     // One hash shared by all users. Hashing per-user would take minutes.
@@ -679,12 +731,12 @@ async fn main() -> anyhow::Result<()> {
 
     print!("Generating {} users... ", cfg.users);
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let users = generate_users(&cfg, &mut rng);
+    let users = generate_users(&cfg, &mut rng, &anchors, pinned_anchor, user_offset);
     println!("done");
 
     print!("Generating {} posts... ", cfg.posts);
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let posts = generate_posts(&cfg, &mut rng, &users);
+    let posts = generate_posts(&cfg, &mut rng, &users, &anchors);
     println!("done");
 
     print!("Generating votes... ");
@@ -699,7 +751,7 @@ async fn main() -> anyhow::Result<()> {
 
     print!("Generating friendships... ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let friendships = generate_friendships(&mut rng, &users);
+    let friendships = generate_friendships(&mut rng, &users, &anchors);
     println!("{} rows ({} pairs) done", friendships.len(), friendships.len() / 2);
 
     print!("Generating friend requests... ");
@@ -739,7 +791,7 @@ async fn main() -> anyhow::Result<()> {
         "CREATE TEMP TABLE posts_stage (
             id uuid, user_id uuid, body text,
             lat double precision, lng double precision,
-            h3_r9 text, h3_r10 text, h3_r11 text, h3_r12 text, h3_r13 text, h3_r14 text,
+            h3_r9 text,
             image_url text, post_type text, visibility text,
             pinned_at timestamptz, published_at timestamptz, engagement_at timestamptz
         )",
@@ -749,7 +801,7 @@ async fn main() -> anyhow::Result<()> {
 
     copy_table(
         &mut conn,
-        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, image_url, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
+        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, image_url, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
         &posts,
         |buf, p| posts_stage_copy_row(buf, p),
     )
@@ -758,13 +810,11 @@ async fn main() -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO posts
              (id, user_id, body, location,
-              h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14,
-              image_url, post_type, visibility,
+              h3_r9, image_url, post_type, visibility,
               pinned_at, published_at, engagement_at)
          SELECT id, user_id, body,
                 ST_SetSRID(ST_MakePoint(lng, lat), 4326),
-                h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14,
-                image_url, post_type::post_type, visibility::visibility,
+                h3_r9, image_url, post_type::post_type, visibility::visibility,
                 pinned_at, published_at, engagement_at
          FROM posts_stage",
     )

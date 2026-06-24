@@ -1,0 +1,6 @@
+ALTER TABLE posts
+    DROP COLUMN h3_r10,
+    DROP COLUMN h3_r11,
+    DROP COLUMN h3_r12,
+    DROP COLUMN h3_r13,
+    DROP COLUMN h3_r14;

@@ -132,9 +132,9 @@ mod tests {
 
     async fn seed_post_with_visibility(pool: &PgPool, user_id: Uuid, visibility: &str) -> Uuid {
         sqlx::query(
-            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, published_at, visibility)
+            "INSERT INTO posts (user_id, body, location, h3_r9, published_at, visibility)
              VALUES ($1, 'test body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326),
-                     'cell9', 'cell10', 'cell11', 'cell12', 'cell13', 'cell14', now(), $2::visibility)
+                     'cell9', now(), $2::visibility)
              RETURNING id",
         )
         .bind(user_id).bind(visibility)
@@ -149,9 +149,9 @@ mod tests {
 
     async fn seed_post(pool: &PgPool, user_id: Uuid) -> Uuid {
         sqlx::query(
-            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14, published_at)
+            "INSERT INTO posts (user_id, body, location, h3_r9, published_at)
              VALUES ($1, 'test body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326),
-                     'cell9', 'cell10', 'cell11', 'cell12', 'cell13', 'cell14', now())
+                     'cell9', now())
              RETURNING id",
         )
         .bind(user_id)
@@ -163,9 +163,8 @@ mod tests {
 
     async fn seed_draft(pool: &PgPool, user_id: Uuid) -> Uuid {
         sqlx::query(
-            "INSERT INTO posts (user_id, body, location, h3_r9, h3_r10, h3_r11, h3_r12, h3_r13, h3_r14)
-             VALUES ($1, 'draft body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326),
-                     'cell9', 'cell10', 'cell11', 'cell12', 'cell13', 'cell14')
+            "INSERT INTO posts (user_id, body, location, h3_r9)
+             VALUES ($1, 'draft body', ST_GeomFromText('POINT(-0.1278 51.5074)', 4326), 'cell9')
              RETURNING id",
         )
         .bind(user_id)

@@ -14,30 +14,10 @@ pub(crate) fn lat_lng_to_cells(lat: f64, lng: f64, resolution: Resolution, radiu
         .collect())
 }
 
-pub(crate) fn resolution_to_column(resolution: u8) -> Result<&'static str, AppError> {
-    match resolution {
-        9  => Ok("h3_r9"),
-        10 => Ok("h3_r10"),
-        11 => Ok("h3_r11"),
-        12 => Ok("h3_r12"),
-        13 => Ok("h3_r13"),
-        14 => Ok("h3_r14"),
-        _ => Err(AppError::BadRequest("resolution must be 9–14".into())),
-    }
-}
-
-/// Derives H3 cell indexes at resolutions 9–14 from the given coordinates.
-pub fn h3_cells(lat: f64, lng: f64) -> Result<[String; 6], AppError> {
+pub fn h3_cells(lat: f64, lng: f64) -> Result<String, AppError> {
     let ll = LatLng::new(lat, lng)
         .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
-    Ok([
-        ll.to_cell(Resolution::Nine).to_string(),
-        ll.to_cell(Resolution::Ten).to_string(),
-        ll.to_cell(Resolution::Eleven).to_string(),
-        ll.to_cell(Resolution::Twelve).to_string(),
-        ll.to_cell(Resolution::Thirteen).to_string(),
-        ll.to_cell(Resolution::Fourteen).to_string(),
-    ])
+    Ok(ll.to_cell(Resolution::Nine).to_string())
 }
 
 #[cfg(test)]
@@ -47,49 +27,21 @@ mod tests {
     const LAT: f64 = 51.5074;
     const LNG: f64 = -0.1278;
 
-    // ── resolution_to_column ──────────────────────────────────────────────────
-    // Literal column names guard against a typo drifting from the DB schema.
-
-    #[test]
-    fn resolution_to_column_maps_each_resolution() {
-        assert_eq!(resolution_to_column(9).unwrap(), "h3_r9");
-        assert_eq!(resolution_to_column(10).unwrap(), "h3_r10");
-        assert_eq!(resolution_to_column(11).unwrap(), "h3_r11");
-        assert_eq!(resolution_to_column(12).unwrap(), "h3_r12");
-        assert_eq!(resolution_to_column(13).unwrap(), "h3_r13");
-        assert_eq!(resolution_to_column(14).unwrap(), "h3_r14");
-    }
-
-    #[test]
-    fn resolution_to_column_rejects_out_of_range() {
-        assert!(resolution_to_column(8).is_err());
-        assert!(resolution_to_column(15).is_err());
-    }
-
     // ── h3_cells ──────────────────────────────────────────────────────────────
 
     #[test]
-    fn h3_cells_returns_six_resolutions_in_order() {
-        use Resolution::*;
-        let expected = [Nine, Ten, Eleven, Twelve, Thirteen, Fourteen];
-        let cells = h3_cells(LAT, LNG).unwrap();
-        for (s, res) in cells.iter().zip(expected) {
-            let cell: CellIndex = s.parse().expect("valid H3 cell");
-            assert_eq!(cell.resolution(), res);
-        }
+    fn h3_cells_returns_r9_cell() {
+        let cell: CellIndex = h3_cells(LAT, LNG).unwrap().parse().expect("valid H3 cell");
+        assert_eq!(cell.resolution(), Resolution::Nine);
     }
 
     #[test]
     fn h3_cells_depend_on_coordinate_order() {
-        // Guards the PostGIS POINT(lng lat) footgun: swapping the arguments must
-        // change the result, proving both coordinates are used in the right roles.
         assert_ne!(h3_cells(LAT, LNG).unwrap(), h3_cells(LNG, LAT).unwrap());
     }
 
     #[test]
     fn h3_cells_rejects_non_finite_coordinates() {
-        // h3o only rejects non-finite values; range validation (−90..90 / −180..180)
-        // is the route layer's job via validate_coords, not this helper's.
         assert!(matches!(h3_cells(f64::NAN, 0.0), Err(AppError::BadRequest(_))));
     }
 
