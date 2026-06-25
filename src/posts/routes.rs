@@ -6,7 +6,7 @@ use axum::{
 use uuid::Uuid;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
-    auth::middleware::AuthUser,
+    auth::middleware::{AuthUser, Caller},
     common::{validate_coords, IdResponse},
     error::AppError,
     state::AppState,
@@ -110,7 +110,8 @@ async fn create_post(
     Ok(Json(IdResponse { id: post_id }))
 }
 
-/// Discovery clusters — aggregate public + friend post counts per H3 cell (500 m–5 km). Requires bearer token.
+/// Discovery clusters — aggregate public + friend post counts per H3 cell (500 m–5 km). Open to
+/// guests: a logged-out caller sees the public count only (no friend overlay).
 #[utoipa::path(
     get,
     path = "/posts/discovery",
@@ -119,22 +120,22 @@ async fn create_post(
     responses(
         (status = 200, description = "Cluster list", body = DiscoveryResponse),
         (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn discovery(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<DiscoveryQuery>,
 ) -> Result<Json<DiscoveryResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let (clusters, snapshot_at) = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, auth.user_id).await?;
+    let (clusters, snapshot_at) = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, caller).await?;
     Ok(Json(DiscoveryResponse { clusters, snapshot_at }))
 }
 
 /// Discovery delta — cells newly in range or whose count changed since the last poll,
-/// plus cells that dropped out. Requires bearer token.
+/// plus cells that dropped out. Open to guests (public count only).
 #[utoipa::path(
     get,
     path = "/posts/discovery/changed",
@@ -143,12 +144,12 @@ async fn discovery(
     responses(
         (status = 200, description = "Cluster delta", body = DiscoveryChangedResponse),
         (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn discovery_changed(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<DiscoveryChangedQuery>,
 ) -> Result<Json<DiscoveryChangedResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -160,12 +161,13 @@ async fn discovery_changed(
         params.prev_lat, params.prev_lng,
         params.since,
         &filter,
-        auth.user_id,
+        caller,
     ).await?;
     Ok(Json(DiscoveryChangedResponse { changed, removed_cell_ids, snapshot_at }))
 }
 
-/// Bulk engagement stats for a set of posts (votes, comment counts). Requires bearer token.
+/// Bulk engagement stats for a set of posts (votes, comment counts). Open to guests; a guest's
+/// `user_vote` is always null.
 #[utoipa::path(
     get,
     path = "/posts/stats",
@@ -174,23 +176,24 @@ async fn discovery_changed(
     responses(
         (status = 200, description = "Stats per post", body = Vec<PostStats>),
         (status = 400, description = "Invalid post IDs"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn stats(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<StatsQuery>,
 ) -> Result<Json<Vec<PostStats>>, AppError> {
     let ids: Vec<uuid::Uuid> = params.ids
         .split(',')
         .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
         .collect::<Result<_, _>>()?;
-    let result = get_post_stats(&state.pool, &ids, auth.user_id).await?;
+    let result = get_post_stats(&state.pool, &ids, caller).await?;
     Ok(Json(result))
 }
 
-/// Get a single post by ID (caller must be within 500 m, or be the author). Requires bearer token.
+/// Get a single post by ID (caller must be within 500 m, or be the author). Open to guests, who
+/// can read public posts within range only.
 #[utoipa::path(
     get,
     path = "/posts/{id}",
@@ -201,18 +204,18 @@ async fn stats(
     ),
     responses(
         (status = 200, description = "Post", body = Post),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
         (status = 404, description = "Not found or outside readable radius"),
     )
 )]
 async fn get_post(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Path(id): Path<Uuid>,
     Query(params): Query<GetPostQuery>,
 ) -> Result<Json<Post>, AppError> {
     validate_coords(params.lat, params.lng)?;
-    let post = get_post_by_id(&state.pool, id, auth.user_id, params.lat, params.lng).await?;
+    let post = get_post_by_id(&state.pool, id, caller, params.lat, params.lng).await?;
     Ok(Json(post))
 }
 
@@ -427,7 +430,8 @@ async fn my_drafts(
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
 }
 
-/// Full readable-disc point set for client-side clustering. Requires bearer token.
+/// Full readable-disc point set for client-side clustering. Open to guests (public posts in range;
+/// `friends_only` yields an empty set for a guest).
 #[utoipa::path(
     get,
     path = "/posts/points",
@@ -436,23 +440,23 @@ async fn my_drafts(
     responses(
         (status = 200, description = "Full point set", body = PointsFullResponse),
         (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn points(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<PointsQuery>,
 ) -> Result<Json<PointsFullResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let (points, snapshot_at) = get_post_points_full(
-        &state.pool, params.lat, params.lng, &filter, params.friends_only, auth.user_id,
+        &state.pool, params.lat, params.lng, &filter, params.friends_only, caller,
     ).await?;
     Ok(Json(PointsFullResponse { points, snapshot_at }))
 }
 
-/// Delta update for the readable-disc point set since the last full fetch. Requires bearer token.
+/// Delta update for the readable-disc point set since the last full fetch. Open to guests.
 #[utoipa::path(
     get,
     path = "/posts/points/changed",
@@ -461,12 +465,12 @@ async fn points(
     responses(
         (status = 200, description = "Delta update", body = PointsDeltaResponse),
         (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn points_changed(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<PointsChangedQuery>,
 ) -> Result<Json<PointsDeltaResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
@@ -479,14 +483,14 @@ async fn points_changed(
         params.since,
         &filter,
         params.friends_only,
-        auth.user_id,
+        caller,
     ).await?;
     Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
 }
 
 /// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;
 /// own posts are returned regardless of distance. IDs that are no longer readable are
-/// silently dropped. Requires bearer token.
+/// silently dropped. Open to guests (public posts in range only).
 #[utoipa::path(
     post,
     path = "/posts/by-ids",
@@ -495,12 +499,12 @@ async fn points_changed(
     responses(
         (status = 200, description = "Readable posts for the given IDs", body = PostsByIdsResponse),
         (status = 400, description = "Too many IDs or invalid coords"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn posts_by_ids(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Json(mut body): Json<PostsByIdsRequest>,
 ) -> Result<Json<PostsByIdsResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
@@ -509,11 +513,11 @@ async fn posts_by_ids(
     }
     body.ids.sort_unstable();
     body.ids.dedup();
-    let posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, auth.user_id).await?;
+    let posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
     Ok(Json(PostsByIdsResponse { posts }))
 }
 
-/// Score updates for in-range markers since the last poll. Requires bearer token.
+/// Score updates for in-range markers since the last poll. Open to guests.
 #[utoipa::path(
     get,
     path = "/posts/points/stats",
@@ -522,18 +526,18 @@ async fn posts_by_ids(
     responses(
         (status = 200, description = "Score changes", body = PointsStatsResponse),
         (status = 400, description = "Invalid params"),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn points_stats(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<PointsStatsQuery>,
 ) -> Result<Json<PointsStatsResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let (stats, snapshot_at) = get_post_points_stats(
-        &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, auth.user_id,
+        &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, caller,
     ).await?;
     Ok(Json(PointsStatsResponse { stats, snapshot_at }))
 }

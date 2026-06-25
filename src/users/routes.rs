@@ -5,7 +5,7 @@ use axum::{
 use uuid::Uuid;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
-    auth::middleware::AuthUser,
+    auth::middleware::{AuthUser, Caller},
     common::validate_coords,
     error::AppError,
     posts::{db::get_user_posts_in_range, models::Post},
@@ -77,7 +77,8 @@ async fn patch_me(
     Ok(Json(update_me(&state.pool, auth.user_id, &body).await?))
 }
 
-/// Search users by username prefix. Requires bearer token.
+/// Search users by username prefix. Open to guests (a guest's own row is not excluded, since
+/// there is none).
 #[utoipa::path(
     get,
     path = "/users/search",
@@ -85,18 +86,18 @@ async fn patch_me(
     params(UserSearchQuery),
     responses(
         (status = 200, description = "Matching users (max 20)", body = Vec<UserCard>),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn search(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Query(params): Query<UserSearchQuery>,
 ) -> Result<Json<Vec<UserCard>>, AppError> {
-    Ok(Json(search_users(&state.pool, auth.user_id, &params.q, 20).await?))
+    Ok(Json(search_users(&state.pool, caller, &params.q, 20).await?))
 }
 
-/// Get another user's public profile. Requires bearer token.
+/// Get another user's public profile. Open to guests, who always see `relationship: none`.
 #[utoipa::path(
     get,
     path = "/users/{id}",
@@ -104,19 +105,20 @@ async fn search(
     params(("id" = Uuid, Path, description = "User ID")),
     responses(
         (status = 200, description = "User profile", body = UserProfile),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
         (status = 404, description = "User not found"),
     )
 )]
 async fn profile(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Path(id): Path<Uuid>,
 ) -> Result<Json<UserProfile>, AppError> {
-    Ok(Json(get_user_profile(&state.pool, auth.user_id, id).await?))
+    Ok(Json(get_user_profile(&state.pool, caller, id).await?))
 }
 
-/// List a user's posts visible to the caller within 500 m of the caller's position. Requires bearer token.
+/// List a user's posts visible to the caller within 500 m of the caller's position. Open to
+/// guests, who see the target's public posts in range only (no own-post exception).
 #[utoipa::path(
     get,
     path = "/users/{id}/posts",
@@ -127,17 +129,17 @@ async fn profile(
     ),
     responses(
         (status = 200, description = "Visible posts", body = Vec<Post>),
-        (status = 401, description = "Unauthorized"),
+        (status = 401, description = "Malformed or expired token"),
     )
 )]
 async fn user_posts(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Path(id): Path<Uuid>,
     Query(params): Query<UserPostsQuery>,
 ) -> Result<Json<Vec<Post>>, AppError> {
     validate_coords(params.lat, params.lng)?;
     Ok(Json(get_user_posts_in_range(
-        &state.pool, auth.user_id, id, params.lat, params.lng, params.limit, params.offset,
+        &state.pool, caller, id, params.lat, params.lng, params.limit, params.offset,
     ).await?))
 }

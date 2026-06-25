@@ -28,8 +28,30 @@ async fn add_comment(app: &axum::Router, post_id: &str, token: &str, body: &str)
 
 // ── List comments ─────────────────────────────────────────────────────────────
 
+/// Listing comments is open to logged-out guests for public posts (Reddit-style read access).
 #[sqlx::test]
-async fn get_comments_requires_auth(pool: PgPool) {
+async fn get_comments_public_post_open_to_guest(pool: PgPool) {
+    let app = build_app(test_state(pool));
+    let token = register(&app, "alice", "alice@example.com", "secret123").await;
+    let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
+    add_comment(&app, &post_id, &token, "hello").await;
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/posts/{post_id}/comments"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(response_json(resp).await.as_array().unwrap().len(), 1);
+}
+
+/// A present-but-broken token is rejected (401), not silently treated as a guest.
+#[sqlx::test]
+async fn get_comments_malformed_token_rejected(pool: PgPool) {
     let app = build_app(test_state(pool));
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
@@ -38,6 +60,7 @@ async fn get_comments_requires_auth(pool: PgPool) {
             axum::http::Request::builder()
                 .method("GET")
                 .uri(format!("/posts/{post_id}/comments"))
+                .header("Authorization", "Bearer not-a-real-jwt")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )

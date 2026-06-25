@@ -94,16 +94,29 @@ async fn create_post_returns_id(pool: PgPool) {
 
 // ── Get post ──────────────────────────────────────────────────────────────────
 
+/// A guest can read a public post within range; a broken token is still rejected.
 #[sqlx::test]
-async fn get_post_requires_auth(pool: PgPool) {
+async fn get_post_open_to_guest_public_in_range(pool: PgPool) {
     let app = build_app(test_state(pool));
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
-    let resp = app
-        .oneshot(get(&format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}")))
+
+    let uri = format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}");
+    let guest = app.clone().oneshot(get(&uri)).await.unwrap();
+    assert_eq!(guest.status(), StatusCode::OK);
+
+    let bad = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(&uri)
+                .header("Authorization", "Bearer not-a-real-jwt")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test]
@@ -308,16 +321,27 @@ async fn unvote_is_idempotent(pool: PgPool) {
 
 // ── Discovery ─────────────────────────────────────────────────────────────────
 
+/// Discovery is open to guests; a broken token is still rejected.
 #[sqlx::test]
-async fn discovery_requires_auth(pool: PgPool) {
+async fn discovery_open_to_guest(pool: PgPool) {
     let app = build_app(test_state(pool));
-    let resp = app
-        .oneshot(get(&format!(
-            "/posts/discovery?lat={LONDON_LAT}&lng={LONDON_LNG}"
-        )))
+    let uri = format!("/posts/discovery?lat={LONDON_LAT}&lng={LONDON_LNG}");
+
+    let guest = app.clone().oneshot(get(&uri)).await.unwrap();
+    assert_eq!(guest.status(), StatusCode::OK);
+
+    let bad = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(&uri)
+                .header("Authorization", "Bearer not-a-real-jwt")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test]
@@ -649,16 +673,29 @@ async fn me_posts_pagination(pool: PgPool) {
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
 
+/// Stats are open to guests (a guest's `user_vote` is null); a broken token is still rejected.
 #[sqlx::test]
-async fn get_stats_requires_auth(pool: PgPool) {
+async fn get_stats_open_to_guest(pool: PgPool) {
     let app = build_app(test_state(pool));
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
-    let resp = app
-        .oneshot(get(&format!("/posts/stats?ids={post_id}")))
+    let uri = format!("/posts/stats?ids={post_id}");
+
+    let guest = app.clone().oneshot(get(&uri)).await.unwrap();
+    assert_eq!(guest.status(), StatusCode::OK);
+
+    let bad = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(&uri)
+                .header("Authorization", "Bearer not-a-real-jwt")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test]

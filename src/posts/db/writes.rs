@@ -1,6 +1,6 @@
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;
-use crate::{common::forbidden_or_not_found, error::AppError};
+use crate::{auth::middleware::Caller, common::forbidden_or_not_found, error::AppError};
 use super::{post_visible_to, recalculate_vote_counts, SOFT_DELETE_DAYS};
 use super::super::geo::h3_cells;
 use super::super::models::{EditPostRequest, PostType, Visibility};
@@ -45,7 +45,7 @@ pub async fn apply_vote(
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
 
-    if !post_visible_to(&mut *tx, post_id, user_id).await? {
+    if !post_visible_to(&mut *tx, post_id, Caller::User(user_id)).await? {
         return Err(AppError::NotFound);
     }
 
@@ -78,7 +78,7 @@ pub async fn apply_vote(
 pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
 
-    if !post_visible_to(&mut *tx, post_id, user_id).await? {
+    if !post_visible_to(&mut *tx, post_id, Caller::User(user_id)).await? {
         return Err(AppError::NotFound);
     }
 

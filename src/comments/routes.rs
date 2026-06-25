@@ -6,7 +6,7 @@ use axum::{
 use uuid::Uuid;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
-    auth::middleware::AuthUser,
+    auth::middleware::{AuthUser, Caller},
     common::IdResponse,
     error::AppError,
     state::AppState,
@@ -22,7 +22,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_comment_handler))
 }
 
-/// List all comments on a post. Requires bearer token.
+/// List all comments on a post. Open to guests, gated by post visibility — a guest gets the
+/// comments only if the post is public (otherwise 404, same as for an out-of-scope user).
 #[utoipa::path(
     get,
     path = "/posts/{id}/comments",
@@ -30,16 +31,16 @@ pub fn routes() -> OpenApiRouter<AppState> {
     params(("id" = Uuid, Path, description = "Post ID")),
     responses(
         (status = 200, description = "Comment list", body = Vec<Comment>),
-        (status = 401, description = "Unauthorized"),
-        (status = 404, description = "Post not found"),
+        (status = 401, description = "Malformed or expired token"),
+        (status = 404, description = "Post not found or not visible"),
     )
 )]
 async fn list_comments(
     State(state): State<AppState>,
-    auth: AuthUser,
+    caller: Caller,
     Path(post_id): Path<Uuid>,
 ) -> Result<Json<Vec<Comment>>, AppError> {
-    let comments = get_comments_for_post(&state.pool, post_id, auth.user_id).await?;
+    let comments = get_comments_for_post(&state.pool, post_id, caller).await?;
     Ok(Json(comments))
 }
 

@@ -1,8 +1,9 @@
 use sqlx::PgPool;
 use uuid::Uuid;
 use crate::{
+    auth::middleware::Caller,
     error::AppError,
-    social::db::relationship_between,
+    social::{db::relationship_between, models::Relationship},
 };
 use super::models::{MeProfile, UpdateMeRequest, UserCard, UserProfile};
 
@@ -46,7 +47,7 @@ pub async fn update_me(pool: &PgPool, user_id: Uuid, req: &UpdateMeRequest) -> R
 
 pub async fn search_users(
     pool: &PgPool,
-    caller_id: Uuid,
+    caller: Caller,
     q: &str,
     limit: i64,
 ) -> Result<Vec<UserCard>, AppError> {
@@ -62,16 +63,17 @@ pub async fn search_users(
         "%{}%",
         q.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_"),
     );
+    // A guest has no self to exclude, so `$2` is NULL and the exclusion is a no-op.
     sqlx::query_as::<_, UserCard>(
         "SELECT id, username, display_name, avatar_url
          FROM users
          WHERE (username ILIKE $1 OR display_name ILIKE $1)
-           AND id <> $2
+           AND ($2::uuid IS NULL OR id <> $2)
          ORDER BY username
          LIMIT $3",
     )
     .bind(pattern)
-    .bind(caller_id)
+    .bind(caller.user_id())
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -93,7 +95,7 @@ struct UserProfileRow {
 
 pub async fn get_user_profile(
     pool: &PgPool,
-    caller_id: Uuid,
+    caller: Caller,
     target_id: Uuid,
 ) -> Result<UserProfile, AppError> {
     let row = sqlx::query_as::<_, UserProfileRow>(
@@ -109,7 +111,11 @@ pub async fn get_user_profile(
     .await?
     .ok_or(AppError::NotFound)?;
 
-    let relationship = relationship_between(pool, caller_id, target_id).await?;
+    // A guest has no relationship to anyone; only an authenticated caller has one to compute.
+    let relationship = match caller {
+        Caller::User(id) => relationship_between(pool, id, target_id).await?,
+        Caller::Guest => Relationship::None,
+    };
 
     Ok(UserProfile {
         id: row.id,
@@ -237,7 +243,7 @@ mod tests {
         let caller = seed_user(&pool).await;
         seed_named(&pool, "alice").await;
         seed_named(&pool, "bob").await;
-        let results = search_users(&pool, caller, "ali", 20).await.unwrap();
+        let results = search_users(&pool, Caller::User(caller), "ali", 20).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].username, "alice");
     }
@@ -248,7 +254,7 @@ mod tests {
         let id = seed_named(&pool, "xuser").await;
         sqlx::query("UPDATE users SET display_name = 'Alice Wonder' WHERE id = $1")
             .bind(id).execute(&pool).await.unwrap();
-        let results = search_users(&pool, caller, "Wonder", 20).await.unwrap();
+        let results = search_users(&pool, Caller::User(caller), "Wonder", 20).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].username, "xuser");
     }
@@ -259,7 +265,7 @@ mod tests {
         seed_named(&pool, "a_b").await;
         seed_named(&pool, "axb").await;
         // Unescaped, '_' would match any char and return both; escaped, only the literal match.
-        let results = search_users(&pool, caller, "a_b", 20).await.unwrap();
+        let results = search_users(&pool, Caller::User(caller), "a_b", 20).await.unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].username, "a_b");
     }
@@ -268,14 +274,14 @@ mod tests {
     async fn search_excludes_self(pool: PgPool) {
         let caller = seed_user(&pool).await;
         // caller's username is "testuser" — a search for "test" should not include self
-        let results = search_users(&pool, caller, "test", 20).await.unwrap();
+        let results = search_users(&pool, Caller::User(caller), "test", 20).await.unwrap();
         assert_eq!(results.len(), 0);
     }
 
     #[sqlx::test]
     async fn search_rejects_empty_query(pool: PgPool) {
         let caller = seed_user(&pool).await;
-        let err = search_users(&pool, caller, "  ", 20).await.unwrap_err();
+        let err = search_users(&pool, Caller::User(caller), "  ", 20).await.unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
     }
 
@@ -285,7 +291,7 @@ mod tests {
     async fn get_user_profile_returns_profile(pool: PgPool) {
         let caller = seed_user(&pool).await;
         let target = seed_named(&pool, "alice").await;
-        let profile = get_user_profile(&pool, caller, target).await.unwrap();
+        let profile = get_user_profile(&pool, Caller::User(caller), target).await.unwrap();
         assert_eq!(profile.username, "alice");
         assert_eq!(profile.post_count, 0);
         assert_eq!(profile.friend_count, 0);
@@ -294,7 +300,7 @@ mod tests {
     #[sqlx::test]
     async fn get_user_profile_not_found(pool: PgPool) {
         let caller = seed_user(&pool).await;
-        let err = get_user_profile(&pool, caller, Uuid::new_v4()).await.unwrap_err();
+        let err = get_user_profile(&pool, Caller::User(caller), Uuid::new_v4()).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
     }
 
@@ -304,12 +310,28 @@ mod tests {
         let caller = seed_user(&pool).await;
         let target = seed_named(&pool, "alice").await;
 
-        let none = get_user_profile(&pool, caller, target).await.unwrap();
+        let none = get_user_profile(&pool, Caller::User(caller), target).await.unwrap();
         assert_eq!(none.relationship, Relationship::None);
 
         sqlx::query("INSERT INTO friend_requests (requester_id, addressee_id) VALUES ($1, $2)")
             .bind(caller).bind(target).execute(&pool).await.unwrap();
-        let sent = get_user_profile(&pool, caller, target).await.unwrap();
+        let sent = get_user_profile(&pool, Caller::User(caller), target).await.unwrap();
         assert_eq!(sent.relationship, Relationship::RequestSent);
+    }
+
+    #[sqlx::test]
+    async fn get_user_profile_guest_sees_no_relationship(pool: PgPool) {
+        let target = seed_named(&pool, "alice").await;
+        let profile = get_user_profile(&pool, Caller::Guest, target).await.unwrap();
+        assert_eq!(profile.relationship, Relationship::None);
+    }
+
+    #[sqlx::test]
+    async fn search_users_guest_excludes_nobody(pool: PgPool) {
+        // A guest has no self to exclude, so every match is returned.
+        seed_named(&pool, "alice").await;
+        let results = search_users(&pool, Caller::Guest, "ali", 20).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].username, "alice");
     }
 }

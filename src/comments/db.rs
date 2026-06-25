@@ -1,6 +1,6 @@
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
-use crate::{common::forbidden_or_not_found, error::AppError};
+use crate::{auth::middleware::Caller, common::forbidden_or_not_found, error::AppError};
 use super::models::Comment;
 
 pub async fn insert_comment(
@@ -11,7 +11,7 @@ pub async fn insert_comment(
 ) -> Result<Uuid, AppError> {
     let mut tx = pool.begin().await?;
 
-    if !crate::posts::db::post_visible_to(&mut *tx, post_id, user_id).await? {
+    if !crate::posts::db::post_visible_to(&mut *tx, post_id, Caller::User(user_id)).await? {
         return Err(AppError::NotFound);
     }
 
@@ -44,9 +44,9 @@ pub async fn insert_comment(
 pub async fn get_comments_for_post(
     pool: &PgPool,
     post_id: Uuid,
-    caller_id: Uuid,
+    caller: Caller,
 ) -> Result<Vec<Comment>, AppError> {
-    if !crate::posts::db::post_visible_to(pool, post_id, caller_id).await? {
+    if !crate::posts::db::post_visible_to(pool, post_id, caller).await? {
         return Err(AppError::NotFound);
     }
     sqlx::query_as!(
@@ -183,7 +183,7 @@ mod tests {
             .await
             .unwrap();
 
-        let comments = get_comments_for_post(&pool, post_id, user_id).await.unwrap();
+        let comments = get_comments_for_post(&pool, post_id, Caller::User(user_id)).await.unwrap();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].id, comment_id);
         assert_eq!(comments[0].body, "great post");
@@ -220,7 +220,7 @@ mod tests {
         insert_comment(&pool, post_id, user_id, "first").await.unwrap();
         insert_comment(&pool, post_id, user_id, "second").await.unwrap();
 
-        let comments = get_comments_for_post(&pool, post_id, user_id).await.unwrap();
+        let comments = get_comments_for_post(&pool, post_id, Caller::User(user_id)).await.unwrap();
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[0].body, "first");
         assert_eq!(comments[1].body, "second");
@@ -231,7 +231,7 @@ mod tests {
         let user_id = seed_user(&pool).await;
         let post_id = seed_post(&pool, user_id).await;
 
-        let comments = get_comments_for_post(&pool, post_id, user_id).await.unwrap();
+        let comments = get_comments_for_post(&pool, post_id, Caller::User(user_id)).await.unwrap();
         assert!(comments.is_empty());
     }
 
@@ -270,7 +270,25 @@ mod tests {
         let caller = seed_user_named(&pool, "caller").await;
         let post_id = seed_post_with_visibility(&pool, author, "private").await;
         insert_comment(&pool, post_id, author, "only I can see this").await.unwrap();
-        let err = get_comments_for_post(&pool, post_id, caller).await.unwrap_err();
+        let err = get_comments_for_post(&pool, post_id, Caller::User(caller)).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound));
+    }
+
+    #[sqlx::test]
+    async fn get_comments_on_public_post_visible_to_guest(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let post_id = seed_post_with_visibility(&pool, author, "public").await;
+        insert_comment(&pool, post_id, author, "hi all").await.unwrap();
+        let comments = get_comments_for_post(&pool, post_id, Caller::Guest).await.unwrap();
+        assert_eq!(comments.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn get_comments_on_private_post_hidden_from_guest(pool: PgPool) {
+        let author = seed_user_named(&pool, "author").await;
+        let post_id = seed_post_with_visibility(&pool, author, "private").await;
+        insert_comment(&pool, post_id, author, "secret").await.unwrap();
+        let err = get_comments_for_post(&pool, post_id, Caller::Guest).await.unwrap_err();
         assert!(matches!(err, AppError::NotFound));
     }
 }
