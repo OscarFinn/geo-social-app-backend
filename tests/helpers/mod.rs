@@ -11,6 +11,11 @@ pub fn test_state(pool: PgPool) -> AppState {
         database_url: String::new(),
         jwt_secret: "test-secret".to_string(),
         port: 0,
+        r2_account_endpoint: "https://test.r2.cloudflarestorage.com".to_string(),
+        r2_bucket: "test-bucket".to_string(),
+        r2_access_key_id: "test-key-id".to_string(),
+        r2_secret_access_key: "test-secret-key".to_string(),
+        media_public_base_url: "https://media.example.com".to_string(),
     })
 }
 

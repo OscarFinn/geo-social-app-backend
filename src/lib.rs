@@ -3,6 +3,7 @@ pub mod comments;
 pub mod common;
 pub mod config;
 pub mod error;
+pub mod media;
 pub mod posts;
 pub mod social;
 pub mod state;
@@ -26,6 +27,7 @@ pub fn build_app(state: AppState) -> Router {
         .merge(comments::routes::routes())
         .merge(users::routes::routes())
         .merge(social::routes::routes())
+        .merge(media::routes::routes())
         .split_for_parts();
 
     let api_clone = api.clone();

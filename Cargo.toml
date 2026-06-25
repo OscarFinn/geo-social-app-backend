@@ -33,6 +33,11 @@ password-hash = "0.6"
 # Geospatial
 h3o = "0.9"
 
+# Object storage (Cloudflare R2 via the S3 API). Only used to generate presigned
+# upload URLs — a local, offline computation — so we deliberately omit the
+# default HTTP/TLS client (no aws-lc-rs, no cmake build dependency).
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio"] }
+
 # Load generator
 rand = "0.8"
 rand_distr = "0.4"
