@@ -21,12 +21,22 @@ pub(super) fn push_filter_conditions(qb: &mut QueryBuilder<sqlx::Postgres>, filt
     }
 }
 
-pub(super) fn push_visibility_filter(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
-    qb.push(" AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND (p.visibility = 'public' OR p.user_id = ");
+/// Emits the boolean predicate for "this `posts p` row is readable by `caller_id`": not deleted,
+/// published, and visible (public, the caller's own, or a friend's `friends`-tier post). Written
+/// with no leading `AND` and fully parenthesised so callers can use it positively (`AND <pred>`)
+/// or negatively (`AND NOT <pred>`). This is the single source of truth for the visibility rule —
+/// every read path and the write-time permission check route through it so they cannot diverge.
+pub(super) fn push_readable_predicate(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
+    qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND (p.visibility = 'public' OR p.user_id = ");
     qb.push_bind(caller_id);
     qb.push(" OR (p.visibility = 'friends' AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
     qb.push_bind(caller_id);
-    qb.push(" AND f.friend_id = p.user_id)))");
+    qb.push(" AND f.friend_id = p.user_id))))");
+}
+
+pub(super) fn push_visibility_filter(qb: &mut QueryBuilder<sqlx::Postgres>, caller_id: Uuid) {
+    qb.push(" AND ");
+    push_readable_predicate(qb, caller_id);
 }
 
 pub(super) fn push_st_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, radius_m: f64) {
@@ -72,26 +82,12 @@ pub async fn post_visible_to(
     post_id: Uuid,
     caller_id: Uuid,
 ) -> Result<bool, AppError> {
-    let visible: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM posts
-            WHERE id = $1
-              AND published_at IS NOT NULL
-              AND deleted_at IS NULL
-              AND (
-                visibility = 'public'
-                OR user_id = $2
-                OR (visibility = 'friends' AND EXISTS (
-                    SELECT 1 FROM friendships f
-                    WHERE f.user_id = $2 AND f.friend_id = posts.user_id
-                ))
-              )
-        )",
-    )
-    .bind(post_id)
-    .bind(caller_id)
-    .fetch_one(executor)
-    .await?;
+    let mut qb = QueryBuilder::new("SELECT EXISTS(SELECT 1 FROM posts p WHERE p.id = ");
+    qb.push_bind(post_id);
+    qb.push(" AND ");
+    push_readable_predicate(&mut qb, caller_id);
+    qb.push(")");
+    let visible: bool = qb.build_query_scalar().fetch_one(executor).await?;
     Ok(visible)
 }
 

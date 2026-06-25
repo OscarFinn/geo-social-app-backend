@@ -3,7 +3,7 @@ use uuid::Uuid;
 use h3o::Resolution;
 use crate::error::AppError;
 use super::{
-    push_filter_conditions, push_friends_only_filter, push_post_select,
+    push_filter_conditions, push_friends_only_filter, push_post_select, push_readable_predicate,
     push_st_dwithin, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
@@ -364,18 +364,15 @@ pub async fn get_post_points_delta(
 
     let upserts = upsert_qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
 
-    // Tombstones: was in prev disc + changed since + no longer readable or in-range
+    // Tombstones: was in prev disc + changed since + no longer readable or in-range. The
+    // "no longer readable" half reuses the shared predicate negated, so it can't drift from the
+    // positive visibility rule applied to the upsert query above.
     let mut remove_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
     push_prev_dwithin(&mut remove_qb, prev_lat, prev_lng);
     remove_qb.push(" AND p.access_at > ");
     remove_qb.push_bind(since);
-    remove_qb.push(" AND NOT (p.deleted_at IS NULL AND p.published_at IS NOT NULL AND \
-                    (p.visibility = 'public' OR p.user_id = ");
-    remove_qb.push_bind(caller_id);
-    remove_qb.push(" OR (p.visibility = 'friends' AND EXISTS \
-                    (SELECT 1 FROM friendships f WHERE f.user_id = ");
-    remove_qb.push_bind(caller_id);
-    remove_qb.push(" AND f.friend_id = p.user_id)))");
+    remove_qb.push(" AND NOT (");
+    push_readable_predicate(&mut remove_qb, caller_id);
     push_st_dwithin(&mut remove_qb, lat, lng, READABLE_RADIUS_M);
     remove_qb.push(")");
 
