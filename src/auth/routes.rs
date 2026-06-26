@@ -140,7 +140,8 @@ async fn refresh(
 /// Revoke the session containing the given refresh token.
 ///
 /// All tokens in the rotation family are revoked; the user must log in again
-/// on this device.
+/// on this device. Idempotent — an unknown or already-revoked token still
+/// returns 200, so logout never leaks token validity.
 #[utoipa::path(
     post,
     path = "/auth/logout",
@@ -148,7 +149,6 @@ async fn refresh(
     request_body = LogoutRequest,
     responses(
         (status = 200, description = "Logged out"),
-        (status = 401, description = "Unknown token"),
     )
 )]
 async fn logout(

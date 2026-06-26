@@ -7,6 +7,7 @@ CREATE TABLE sessions (
     expires_at         timestamptz NOT NULL,
     absolute_expiry_at timestamptz NULL,
     spent_at           timestamptz NULL,
+    replaced_by        uuid        NULL REFERENCES sessions(id),
     revoked_at         timestamptz NULL
 );
 

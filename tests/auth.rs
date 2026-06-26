@@ -198,7 +198,7 @@ async fn refreshed_access_token_authenticates(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn refresh_spent_token_returns_401(pool: PgPool) {
+async fn refresh_replayed_token_after_advance_returns_401(pool: PgPool) {
     let app = build_app(test_state(pool));
 
     let resp = app
@@ -210,22 +210,58 @@ async fn refresh_spent_token_returns_401(pool: PgPool) {
         })))
         .await
         .unwrap();
-    let body = response_json(resp).await;
-    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+    let token_a = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
 
-    // Spend the token
+    // Advance the chain twice (A → B → C) so A's child is itself spent.
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a.clone() })))
+        .await
+        .unwrap();
+    let token_b = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
     app.clone()
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token.clone() })))
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_b })))
         .await
         .unwrap();
 
-    // Replay the spent token
+    // Replaying A now signals theft — the chain advanced without this caller.
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a })))
         .await
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn refresh_benign_retry_within_grace_returns_200(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "secret123",
+        })))
+        .await
+        .unwrap();
+    let token_a = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
+
+    // First refresh succeeds (A → B); imagine its response was lost in transit.
+    app.clone()
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a.clone() })))
+        .await
+        .unwrap();
+
+    // The client retries A within the grace window — benign, returns a fresh pair.
+    let resp = app
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(response_json(resp).await["refresh_token"].is_string());
 }
 
 #[sqlx::test]
@@ -271,15 +307,16 @@ async fn logout_then_refresh_returns_401(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn logout_unknown_token_returns_401(pool: PgPool) {
+async fn logout_unknown_token_is_idempotent_200(pool: PgPool) {
     let app = build_app(test_state(pool));
 
+    // Logout must not leak whether a token exists: an unknown token still 200s.
     let resp = app
         .oneshot(post_json("/auth/logout", json!({ "refresh_token": "not-a-real-token" })))
         .await
         .unwrap();
 
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(resp.status(), StatusCode::OK);
 }
 
 #[sqlx::test]
