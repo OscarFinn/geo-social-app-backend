@@ -79,7 +79,7 @@ pub async fn register(app: &Router, username: &str, email: &str, password: &str)
         })))
         .await
         .unwrap();
-    response_json(resp).await["token"].as_str().unwrap().to_string()
+    response_json(resp).await["access_token"].as_str().unwrap().to_string()
 }
 
 pub async fn create_post(app: &Router, token: &str, lat: f64, lng: f64) -> String {

@@ -13,10 +13,16 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
+    /// If true, selects a short-lived shared-device session preset.
+    /// Defaults to false (persistent session).
+    pub shared_device: Option<bool>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct AuthResponse {
-    pub token: String,
+    pub access_token: String,
+    pub refresh_token: String,
     pub user_id: Uuid,
+    /// Seconds until the access token expires.
+    pub expires_in: u32,
 }

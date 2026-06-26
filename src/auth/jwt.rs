@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use crate::error::AppError;
 
-const TOKEN_EXPIRY_DAYS: i64 = 7;
+const TOKEN_EXPIRY_MINUTES: i64 = 15;
+pub const ACCESS_TOKEN_EXPIRY_SECS: u32 = (TOKEN_EXPIRY_MINUTES * 60) as u32;
 
 #[derive(Serialize, Deserialize)]
 pub struct Claims {
@@ -13,7 +14,7 @@ pub struct Claims {
 
 pub fn encode_token(user_id: Uuid, secret: &str) -> Result<String, AppError> {
     let exp = chrono::Utc::now()
-        .checked_add_signed(chrono::Duration::days(TOKEN_EXPIRY_DAYS))
+        .checked_add_signed(chrono::Duration::minutes(TOKEN_EXPIRY_MINUTES))
         .expect("valid timestamp")
         .timestamp();
 
