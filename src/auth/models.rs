@@ -18,6 +18,16 @@ pub struct LoginRequest {
     pub shared_device: Option<bool>,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LogoutRequest {
+    pub refresh_token: String,
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct AuthResponse {
     pub access_token: String,

@@ -4,9 +4,9 @@ use crate::{
     auth::{
         db::{find_user_by_email, insert_user},
         jwt::{encode_token, ACCESS_TOKEN_EXPIRY_SECS},
-        models::{AuthResponse, LoginRequest, RegisterRequest},
+        models::{AuthResponse, LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest},
         password::{hash_password, verify_password},
-        session_db::{create_session, SessionKind},
+        session_db::{create_session, revoke_session, rotate_session, SessionKind},
         token::{generate_refresh_token, hash_refresh_token},
     },
     error::AppError,
@@ -17,6 +17,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(register))
         .routes(routes!(login))
+        .routes(routes!(refresh))
+        .routes(routes!(logout))
 }
 
 /// Register a new user account.
@@ -100,4 +102,58 @@ async fn login(
         user_id: user.id,
         expires_in: ACCESS_TOKEN_EXPIRY_SECS,
     }))
+}
+
+/// Exchange a refresh token for a new access + refresh token pair.
+///
+/// The submitted token is immediately spent; a fresh pair is returned.
+/// Replaying a spent token signals theft and revokes the entire session family.
+#[utoipa::path(
+    post,
+    path = "/auth/refresh",
+    tag = "Auth",
+    request_body = RefreshRequest,
+    responses(
+        (status = 200, description = "Refreshed", body = AuthResponse),
+        (status = 401, description = "Unknown, expired, or already-spent token"),
+    )
+)]
+async fn refresh(
+    State(state): State<AppState>,
+    Json(body): Json<RefreshRequest>,
+) -> Result<Json<AuthResponse>, AppError> {
+    let old_hash = hash_refresh_token(&body.refresh_token);
+    let new_refresh_token = generate_refresh_token();
+    let new_hash = hash_refresh_token(&new_refresh_token);
+
+    let user_id = rotate_session(&state.pool, &old_hash, &new_hash).await?;
+    let access_token = encode_token(user_id, &state.config.jwt_secret)?;
+
+    Ok(Json(AuthResponse {
+        access_token,
+        refresh_token: new_refresh_token,
+        user_id,
+        expires_in: ACCESS_TOKEN_EXPIRY_SECS,
+    }))
+}
+
+/// Revoke the session containing the given refresh token.
+///
+/// All tokens in the rotation family are revoked; the user must log in again
+/// on this device.
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    tag = "Auth",
+    request_body = LogoutRequest,
+    responses(
+        (status = 200, description = "Logged out"),
+        (status = 401, description = "Unknown token"),
+    )
+)]
+async fn logout(
+    State(state): State<AppState>,
+    Json(body): Json<LogoutRequest>,
+) -> Result<(), AppError> {
+    revoke_session(&state.pool, &hash_refresh_token(&body.refresh_token)).await
 }

@@ -138,6 +138,151 @@ async fn login_persistent_has_no_absolute_cap(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn refresh_returns_new_token_pair(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "secret123",
+        })))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    let resp = app
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = response_json(resp).await;
+    assert!(body["access_token"].is_string());
+    assert!(body["refresh_token"].is_string());
+    assert_eq!(body["expires_in"], 900);
+}
+
+#[sqlx::test]
+async fn refreshed_access_token_authenticates(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "secret123",
+        })))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let new_access_token = body["access_token"].as_str().unwrap().to_string();
+
+    let resp = app
+        .oneshot(helpers::authed_get("/me", &new_access_token))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn refresh_spent_token_returns_401(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "secret123",
+        })))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    // Spend the token
+    app.clone()
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token.clone() })))
+        .await
+        .unwrap();
+
+    // Replay the spent token
+    let resp = app
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn refresh_unknown_token_returns_401(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": "not-a-real-token" })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn logout_then_refresh_returns_401(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/register", json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "secret123",
+        })))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    let resp = app
+        .clone()
+        .oneshot(post_json("/auth/logout", json!({ "refresh_token": refresh_token.clone() })))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn logout_unknown_token_returns_401(pool: PgPool) {
+    let app = build_app(test_state(pool));
+
+    let resp = app
+        .oneshot(post_json("/auth/logout", json!({ "refresh_token": "not-a-real-token" })))
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
 async fn login_wrong_password_returns_401(pool: PgPool) {
     let app = build_app(test_state(pool));
 
