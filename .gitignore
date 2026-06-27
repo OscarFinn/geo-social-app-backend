@@ -16,6 +16,9 @@
 # Project context (stays at repo root, not public)
 CLAUDE.md
 
+# Living architecture reference — gitignored until a finalised public version is ready
+architecture.md
+
 # Benchmarks — results dir and local analysis docs
 benchmarks/results/
 benchmarks/*.md
