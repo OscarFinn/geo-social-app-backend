@@ -153,22 +153,32 @@ pub async fn restore_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result
     Ok(())
 }
 
-pub async fn hard_delete_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<(), AppError> {
-    let result = sqlx::query(
-        "DELETE FROM posts WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL",
+/// Permanently delete an owned, already-soft-deleted post. Returns the deleted row's
+/// `image_url` (if any) via `RETURNING` so the caller can delete the backing R2 object.
+pub async fn hard_delete_post(
+    pool: &PgPool,
+    post_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<String>, AppError> {
+    let deleted: Option<(Option<String>,)> = sqlx::query_as(
+        "DELETE FROM posts WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL
+         RETURNING image_url",
     )
     .bind(post_id).bind(user_id)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
 
-    if result.rows_affected() == 0 {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
-            .bind(post_id)
-            .fetch_one(pool)
-            .await?;
-        return Err(forbidden_or_not_found(exists));
+    match deleted {
+        Some((image_url,)) => Ok(image_url),
+        // No row deleted: distinguish "not yours" (403) from "doesn't exist" (404).
+        None => {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+                .bind(post_id)
+                .fetch_one(pool)
+                .await?;
+            Err(forbidden_or_not_found(exists))
+        }
     }
-    Ok(())
 }
 
 // ── Drafts ────────────────────────────────────────────────────────────────────

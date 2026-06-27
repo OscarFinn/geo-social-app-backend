@@ -74,7 +74,25 @@ async fn patch_me(
         }
         // TODO: validate avatar_url origin once media flow lands
     }
-    Ok(Json(update_me(&state.pool, auth.user_id, &body).await?))
+
+    // Capture the previous avatar before mutating, but only when the request actually
+    // touches the avatar field — an absent field leaves it unchanged, so there's nothing
+    // to clean up.
+    let previous_avatar = if body.avatar_url.is_some() {
+        get_me(&state.pool, auth.user_id).await?.avatar_url
+    } else {
+        None
+    };
+
+    let profile = update_me(&state.pool, auth.user_id, &body).await?;
+
+    // If the avatar was replaced or cleared, delete the now-unreferenced object
+    // (best-effort; no-op for an externally-hosted or unchanged URL).
+    if previous_avatar.as_deref() != profile.avatar_url.as_deref() {
+        crate::media::delete::delete_media_by_url(&state, previous_avatar.as_deref()).await;
+    }
+
+    Ok(Json(profile))
 }
 
 /// Search users by username prefix. Open to guests (a guest's own row is not excluded, since

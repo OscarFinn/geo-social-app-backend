@@ -349,7 +349,10 @@ async fn permanent_delete_post(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    hard_delete_post(&state.pool, id, auth.user_id).await?;
+    let image_url = hard_delete_post(&state.pool, id, auth.user_id).await?;
+    // The row is gone regardless; deleting the backing object is best-effort and a
+    // failure is reconciled by the cleanup pass rather than failing the request.
+    crate::media::delete::delete_media_by_url(&state, image_url.as_deref()).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
