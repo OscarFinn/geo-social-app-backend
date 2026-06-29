@@ -11,7 +11,8 @@ use super::{
 };
 use super::super::geo::lat_lng_to_cells;
 use super::super::models::{
-    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostPoint, PostStats,
+    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage, PostPoint,
+    PostStats,
 };
 
 // ── Single post ───────────────────────────────────────────────────────────────
@@ -47,6 +48,28 @@ pub async fn get_posts_by_ids(
     qb.push(" WHERE p.id = ANY(");
     qb.push_bind(ids);
     qb.push(")");
+    push_visibility_filter(&mut qb, caller);
+    push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
+
+    Ok(qb.build_query_as().fetch_all(pool).await?)
+}
+
+/// id → image_url for a set of point ids (cluster-leader thumbnails). Same
+/// geofence + visibility guard as `get_posts_by_ids`, so a caller can't harvest
+/// image URLs for posts they can't read; posts with no image are dropped.
+pub async fn get_post_images_by_ids(
+    pool: &PgPool,
+    ids: &[Uuid],
+    lat: f64,
+    lng: f64,
+    caller: Caller,
+) -> Result<Vec<PostImage>, AppError> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut qb = QueryBuilder::new("SELECT p.id, p.image_url FROM posts p WHERE p.id = ANY(");
+    qb.push_bind(ids);
+    qb.push(") AND p.image_url IS NOT NULL");
     push_visibility_filter(&mut qb, caller);
     push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
 
@@ -286,7 +309,7 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
 const POINTS_SELECT: &str =
     "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
             p.h3_r9 AS cell, p.upvotes - p.downvotes AS score,
-            p.published_at, p.visibility, p.post_type, p.image_url, ";
+            p.published_at, p.visibility, p.post_type, ";
 
 fn push_points_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     qb.push(POINTS_SELECT);

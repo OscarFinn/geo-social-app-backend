@@ -200,11 +200,22 @@ pub struct StatsQuery {
 
 // ── /posts/points ─────────────────────────────────────────────────────────────
 
-/// Slim point for client-side clustering — returned by /posts/points.
+/// Round a coordinate to 7 decimal places (~1.1cm) at serialization. A raw f64
+/// serialises with its full ~17-digit tail, which is noise below ~1cm and bloats
+/// the points payload; 7dp keeps marker precision while trimming that tail.
+fn round7<S: serde::Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64((x * 1e7).round() / 1e7)
+}
+
+/// Slim point for client-side clustering — returned by /posts/points. Carries no
+/// image_url: thumbnails are fetched on demand for cluster leaders via
+/// /posts/images, keeping this per-point payload as small as possible.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct PostPoint {
     pub id: Uuid,
+    #[serde(serialize_with = "round7")]
     pub lat: f64,
+    #[serde(serialize_with = "round7")]
     pub lng: f64,
     /// h3_r9 cell — discovery dedup key; client does no H3 computation.
     pub cell: String,
@@ -215,7 +226,6 @@ pub struct PostPoint {
     pub is_friend: bool,
     pub is_own: bool,
     pub post_type: PostType,
-    pub image_url: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -276,6 +286,32 @@ pub struct PostsByIdsRequest {
 #[derive(Serialize, ToSchema)]
 pub struct PostsByIdsResponse {
     pub posts: Vec<Post>,
+}
+
+// ── /posts/images ──────────────────────────────────────────────────────────────
+
+/// Max ids per /posts/images batch. Higher than MAX_BY_IDS — the rows are tiny
+/// (id + url) and the client fetches one per visible cluster leader.
+pub const MAX_POINT_IMAGES: usize = 200;
+
+#[derive(Deserialize, ToSchema)]
+pub struct PostImagesRequest {
+    pub lat: f64,
+    pub lng: f64,
+    pub ids: Vec<Uuid>,
+}
+
+/// id → image_url for an image post the caller can read. Posts without an image,
+/// or outside the readable disc, are omitted from the response.
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
+pub struct PostImage {
+    pub id: Uuid,
+    pub image_url: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PostImagesResponse {
+    pub images: Vec<PostImage>,
 }
 
 // ── /posts/points/stats ───────────────────────────────────────────────────────

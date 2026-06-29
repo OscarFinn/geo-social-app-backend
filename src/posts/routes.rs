@@ -15,16 +15,17 @@ use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
         get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_points_delta, get_post_points_full, get_post_points_stats,
-        get_post_stats, get_posts_by_ids, hard_delete_post, insert_post, publish_draft,
-        remove_vote, restore_post,
+        get_post_by_id, get_post_images_by_ids, get_post_points_delta, get_post_points_full,
+        get_post_points_stats, get_post_stats, get_posts_by_ids, hard_delete_post, insert_post,
+        publish_draft, remove_vote, restore_post,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
-        MyPostsQuery, Post, PostFilter, PostStats, PointsChangedQuery,
-        PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse,
-        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, StatsQuery, VoteRequest,
+        MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
+        PointsChangedQuery, PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery,
+        PointsStatsResponse, PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
+        StatsQuery, VoteRequest,
     },
 };
 
@@ -38,6 +39,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
         .routes(routes!(posts_by_ids))
+        .routes(routes!(point_images))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
         .routes(routes!(vote, unvote))
         .routes(routes!(publish_draft_handler))
@@ -518,6 +520,36 @@ async fn posts_by_ids(
     body.ids.dedup();
     let posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
     Ok(Json(PostsByIdsResponse { posts }))
+}
+
+/// Batch image URLs for a set of point ids — the cluster-leader thumbnails. Enforces
+/// the same 500 m geofence + visibility as /posts/by-ids (own posts regardless of
+/// distance); ids without an image or no longer readable are silently dropped. Open
+/// to guests (public posts in range only).
+#[utoipa::path(
+    post,
+    path = "/posts/images",
+    tag = "Posts",
+    request_body = PostImagesRequest,
+    responses(
+        (status = 200, description = "Image URLs for readable image posts", body = PostImagesResponse),
+        (status = 400, description = "Too many ids or invalid coords"),
+        (status = 401, description = "Malformed or expired token"),
+    )
+)]
+async fn point_images(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(mut body): Json<PostImagesRequest>,
+) -> Result<Json<PostImagesResponse>, AppError> {
+    validate_coords(body.lat, body.lng)?;
+    if body.ids.len() > MAX_POINT_IMAGES {
+        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_POINT_IMAGES}")));
+    }
+    body.ids.sort_unstable();
+    body.ids.dedup();
+    let images = get_post_images_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
+    Ok(Json(PostImagesResponse { images }))
 }
 
 /// Score updates for in-range markers since the last poll. Open to guests.
