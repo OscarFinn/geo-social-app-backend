@@ -8,24 +8,29 @@
 # Usage:   ./benchmarks/bench.sh
 # Env overrides:
 #   BASE_URL, USER_EMAIL, PASSWORD
-#   N         total requests per endpoint in the load phase (default 2000)
-#   C         concurrency for the load phase (default 20)
-#   DURATION  if set (e.g. DURATION=10s), switches the load phase to time-bounded mode
-#             instead of a fixed request count — use when chasing a specific inefficiency.
+#   N    max requests per endpoint in the load phase (default 2000)
+#   C    concurrency for the load phase (default 20)
+#   CAP  per-endpoint time cap in seconds (default 30): each endpoint runs up to N
+#        requests OR CAP seconds, whichever comes first, so one slow path (points)
+#        can't stall the whole run.
 #
 # Discovery-specific concurrency scaling lives in ./benchmarks/discovery-sweep.sh.
 set -euo pipefail
 
-# ── Load .env if present (for DATABASE_URL) ──────────────────────────────────
-set -a; [ -f .env ] && . ./.env; set +a
+# ── Load env (for DATABASE_URL) ──────────────────────────────────────────────
+# ENV_FILE defaults to .env; with-bench-db.sh sets it to /dev/null and supplies
+# DATABASE_URL/BASE_URL directly so the bench targets the disposable clone.
+ENV_FILE="${ENV_FILE:-.env}"
+set -a; [ -f "$ENV_FILE" ] && . "$ENV_FILE"; set +a
 
 # 127.0.0.1 (not localhost) — server binds 0.0.0.0 (IPv4); localhost resolves to ::1 first
 # on macOS, which the server isn't listening on → connection refused.
-BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:${PORT:-3000}}"
 USER_EMAIL="${USER_EMAIL:-user0@example.com}"   # loadgen users; password is password123
 PASSWORD="${PASSWORD:-password123}"
-N="${N:-2000}"                # requests per endpoint (load phase) — fixed-count by default
+N="${N:-2000}"                # max requests per endpoint in the load phase
 C="${C:-20}"                  # concurrency for the load phase
+CAP="${CAP:-30}"              # per-endpoint time cap (seconds): N reqs or CAP, whichever first
 SEARCH_Q="${SEARCH_Q:-user}"  # matches every loadgen username → worst-case ILIKE scan
 : "${DATABASE_URL:?set DATABASE_URL (or add it to .env)}"
 
@@ -33,22 +38,15 @@ for bin in curl jq psql oha; do
   command -v "$bin" >/dev/null || { echo "missing dependency: $bin"; exit 1; }
 done
 
-# Load mode: fixed request count by default; time-bounded only if DURATION is set.
-if [ -n "${DURATION:-}" ]; then
-  MODE=(-z "$DURATION"); MODE_DESC="$DURATION"
-else
-  MODE=(-n "$N"); MODE_DESC="${N} reqs"
-fi
-
 STAMP="$(date +%Y%m%d-%H%M%S)"
-OUT="benchmarks/results/$STAMP"
+OUT="benchmarks/results/bench-$STAMP"
 mkdir -p "$OUT"
 echo "→ results: $OUT"
 
 # ── Token ────────────────────────────────────────────────────────────────────
 TOKEN="$(curl -s -X POST "$BASE_URL/auth/login" \
   -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .token)"
+  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .access_token)"
 [ "$TOKEN" != "null" ] && [ -n "$TOKEN" ] || { echo "login failed for $USER_EMAIL"; exit 1; }
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
@@ -68,7 +66,7 @@ echo "→ cell=$CELL  post=$POST_ID  lat=$LAT  lng=$LNG  target_user=$TARGET_USE
 
 # SINCE: 1 hour ago (via DB clock to avoid local clock-skew issues).
 # Used by delta endpoints as a realistic steady-state poll window.
-SINCE="$(psql "$DATABASE_URL" -tAc "SELECT to_char(now() - interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")"
+SINCE="$(psql "$DATABASE_URL" -tAc "SELECT to_char((now() - interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")"
 echo "→ since=$SINCE"
 
 # BY_IDS_BODY: JSON body for POST /posts/by-ids — 20 real IDs from the dense cell.
@@ -104,15 +102,34 @@ DRAFTS="$BASE_URL/me/drafts"
 ME_POSTS="$BASE_URL/me/posts?limit=50"
 ME_DELETED="$BASE_URL/me/posts/deleted"
 
-# ── Phase 1: single-request probe (uncontended latency) ──────────────────────
+# Human-readable byte count: 1234567 → "1.2 MiB". Keeps the payload column legible
+# without pulling in numfmt (not installed by default on macOS).
+human() {
+  awk -v b="${1:-0}" 'BEGIN {
+    split("B KiB MiB GiB", u, " ")
+    i = 1; while (b >= 1024 && i < 4) { b /= 1024; i++ }
+    if (i == 1) printf "%d %s", b, u[i]; else printf "%.1f %s", b, u[i]
+  }'
+}
+
+# ── Phase 1: single-request probe (uncontended latency + payload size) ────────
 # One warmup request (discarded), then one timed — so this is the warm, c=1 cost.
+# The timed call also reports response size (size_download), so each endpoint
+# shows both how long it took and how many bytes it sent back.
+# The whole probe phase is tee'd to probe.txt: the file is the permanent record,
+# the terminal is just a live view of the same thing.
+{
 echo ""
 echo "── probe (single request, warm) ──"
+printf "  %-16s %10s  %10s\n" "endpoint" "time" "payload"
 probe() { # name url [extra curl args...]
   local name="$1" url="$2"; shift 2
   curl -s -o /dev/null "${AUTH[@]}" "$@" "$url" || true              # warmup
-  local t; t=$(curl -s -o /dev/null -w "%{time_total}" "${AUTH[@]}" "$@" "$url" || echo "ERR")
-  printf "  %-16s %ss\n" "$name" "$t"
+  local t size
+  # Trailing newline matters: without it `read` hits EOF and returns non-zero,
+  # which under `set -e` would abort the whole script.
+  read -r t size < <(curl -s -o /dev/null -w "%{time_total} %{size_download}\n" "${AUTH[@]}" "$@" "$url" || echo "ERR 0")
+  printf "  %-16s %9ss  %10s\n" "$name" "$t" "$(human "$size")"
 }
 probe discovery     "$DISCOVERY"
 probe disc_changed  "$DISC_CHANGED"
@@ -134,22 +151,101 @@ probe drafts        "$DRAFTS"
 probe me_posts      "$ME_POSTS"
 probe me_deleted    "$ME_DELETED"
 
-# ── pg_stat_statements reset (best-effort) ───────────────────────────────────
-HAS_PGSS="$(psql "$DATABASE_URL" -tAc "SELECT 1 FROM pg_extension WHERE extname='pg_stat_statements'" || true)"
-[ "$HAS_PGSS" = "1" ] && psql "$DATABASE_URL" -c "SELECT pg_stat_statements_reset();" >/dev/null
-
-# ── Phase 2: load test (fixed request count by default; DURATION overrides) ───
+# ── Points payload breakdown (the initial app-load grab) ─────────────────────
+# /posts/points is the full point set the client downloads to draw the map on
+# load. Total payload is what the device pulls over the wire; per-point is that
+# total divided by the number of points — a high per-point figure means each
+# marker is carrying more JSON than the map needs to render it.
+PTS_BODY="$(curl -s "${AUTH[@]}" "$POINTS")"
+PTS_BYTES=$(printf '%s' "$PTS_BODY" | wc -c | tr -d ' ')
+PTS_N=$(printf '%s' "$PTS_BODY" | jq '.points | length')
 echo ""
-echo "── load ($MODE_DESC @ c=$C) ──"
+echo "── points payload (initial app-load grab) ──"
+if [ "${PTS_N:-0}" -gt 0 ]; then
+  printf "  points=%s  total=%s  per-point=%s\n" \
+    "$PTS_N" "$(human "$PTS_BYTES")" "$(human $((PTS_BYTES / PTS_N)))"
+else
+  printf "  points=0  total=%s  per-point=n/a\n" "$(human "$PTS_BYTES")"
+fi
+} | tee "$OUT/probe.txt" || true
+
+# ── pg_stat_statements per-endpoint capture (best-effort) ────────────────────
+# Each endpoint's load run resets pg_stat_statements first, then captures that
+# endpoint's top queries afterwards — tagged with the endpoint name. Capturing
+# in isolation is what makes the tag accurate (a query shape shared by two
+# endpoints would otherwise merge). Rows accumulate in a scratch table and are
+# written once, sorted slowest-first across all endpoints, so you can scan the
+# endpoint column to see which path is slow without reverse-engineering the SQL.
+HAS_PGSS="$(psql "$DATABASE_URL" -tAc "SELECT 1 FROM pg_extension WHERE extname='pg_stat_statements'" || true)"
+if [ "$HAS_PGSS" = "1" ]; then
+  psql "$DATABASE_URL" -q -c "
+    DROP TABLE IF EXISTS bench_pgss;
+    CREATE TABLE bench_pgss (endpoint text, calls bigint, mean_ms numeric, max_ms numeric, query text);" >/dev/null
+fi
+
+# Wipe stats so the next endpoint's load is measured on its own.
+pgss_reset() { [ "$HAS_PGSS" = "1" ] && psql "$DATABASE_URL" -tAc "SELECT pg_stat_statements_reset();" >/dev/null || true; }
+
+# Stash the just-run endpoint's top queries (by mean), tagged with its name.
+pgss_capture() { # name
+  [ "$HAS_PGSS" = "1" ] || return 0
+  psql "$DATABASE_URL" -q >/dev/null <<SQL
+    INSERT INTO bench_pgss
+    SELECT '$1', calls, round(mean_exec_time::numeric, 2), round(max_exec_time::numeric, 2), query
+    FROM pg_stat_statements
+    WHERE query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%bench_pgss%'
+    ORDER BY mean_exec_time DESC LIMIT 5;
+SQL
+}
+
+# ── Phase 2: load test (up to N requests per endpoint, capped at CAP seconds) ─
+echo ""
+echo "── load (≤$N reqs or ${CAP}s, whichever first @ c=$C) ──"
 load() { # name url [extra oha args...]
   local name="$1" url="$2"; shift 2
+  pgss_reset
   local start=$SECONDS
-  oha --no-tui "${MODE[@]}" -c "$C" "${AUTH[@]}" "$@" "$url" > "$OUT/$name.txt" || true
-  local rps avg slow
-  rps=$(grep -i "Requests/sec" "$OUT/$name.txt" | awk '{printf "%.0f", $2}' || true)
-  avg=$(grep -i "Average"      "$OUT/$name.txt" | awk '{print $2}' || true)
-  slow=$(grep -i "Slowest"     "$OUT/$name.txt" | awk '{print $2}' || true)
-  printf "  %-14s %2ds   req/s=%-6s avg=%-10s slowest=%s\n" "$name" "$((SECONDS-start))" "$rps" "$avg" "$slow"
+  # Aim for N requests but interrupt at CAP seconds — oha prints its summary on
+  # SIGINT, so we always get stats for whatever it completed. A watchdog fires
+  # the signal; if oha finishes first we just cancel the watchdog.
+  oha --no-tui -n "$N" -c "$C" "${AUTH[@]}" "$@" "$url" > "$OUT/$name.txt" 2>&1 &
+  local opid=$!
+  ( sleep "$CAP"; kill -INT "$opid" 2>/dev/null ) &
+  local wpid=$!
+  wait "$opid" 2>/dev/null || true
+  kill "$wpid" 2>/dev/null || true
+  wait "$wpid" 2>/dev/null || true
+  pgss_capture "$name"
+
+  # Distil oha's output into named fields. NR==1 guards against grep matching
+  # more than one line; "$2 $3" keeps the unit (secs vs ms) so a number can't be
+  # misread. completed = sum of the "[code] N responses" rows.
+  local completed rps avg slow sizereq total elapsed cap_note
+  completed=$(grep -iE '\[[0-9]+\] [0-9]+ responses' "$OUT/$name.txt" | awk '{s+=$2} END {print s+0}')
+  rps=$(grep -i  "Requests/sec" "$OUT/$name.txt" | awk 'NR==1{printf "%.0f", $2}')
+  avg=$(grep -i  "Average"      "$OUT/$name.txt" | awk 'NR==1{print $2, $3}')
+  slow=$(grep -i "Slowest"      "$OUT/$name.txt" | awk 'NR==1{print $2, $3}')
+  sizereq=$(grep -i "Size/request" "$OUT/$name.txt" | awk 'NR==1{print $2, $3}')
+  total=$(grep -i   "Total data"   "$OUT/$name.txt" | awk 'NR==1{print $2, $3}')
+  elapsed=$((SECONDS - start))
+  cap_note=""; [ "$elapsed" -ge "$CAP" ] && cap_note=" (hit ${CAP}s cap)"
+
+  # Prepend a clear, self-contained summary to the saved file. The file is the
+  # permanent record, so the distilled numbers — including payload — live there,
+  # not just on screen.
+  { printf 'BENCH SUMMARY  %s\n' "$name"
+    printf '  completed   : %s / %s requests%s\n' "$completed" "$N" "$cap_note"
+    printf '  wall time   : %ss\n'                 "$elapsed"
+    printf '  req/s       : %s\n'                  "$rps"
+    printf '  avg / slow  : %s / %s\n'             "$avg" "$slow"
+    printf '  size/request: %s\n'                  "$sizereq"
+    printf '  total data  : %s\n'                  "$total"
+    printf -- '----------------------------------------\n\n'
+    cat "$OUT/$name.txt"
+  } > "$OUT/$name.txt.tmp" && mv "$OUT/$name.txt.tmp" "$OUT/$name.txt"
+
+  printf "  %-14s %3ds  %5s/%-5s req/s=%-6s avg=%-11s size/req=%s\n" \
+    "$name" "$elapsed" "$completed" "$N" "$rps" "$avg" "$sizereq"
 }
 # posts (reads)
 load discovery     "$DISCOVERY"
@@ -175,13 +271,17 @@ load me_deleted    "$ME_DELETED"
 load by_ids        "$BY_IDS" -m POST -H "Content-Type: application/json" -d "$BY_IDS_BODY"
 load vote          "$VOTE"   -m POST -H "Content-Type: application/json" -d '{"direction":"up"}'
 
-# ── pg_stat_statements top queries ───────────────────────────────────────────
+# ── pg_stat_statements per-endpoint report ───────────────────────────────────
+# One file, every endpoint's queries merged and ordered slowest-first (by mean),
+# endpoint as the leftmost column. Not echoed — the wrapped SQL is unreadable in
+# the terminal; read the file instead.
 if [ "$HAS_PGSS" = "1" ]; then
-  echo ""
   psql "$DATABASE_URL" -c "
-    SELECT calls, round(mean_exec_time::numeric,2) AS mean_ms,
-           round(max_exec_time::numeric,2) AS max_ms, query
-    FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 20;" | tee "$OUT/pg_stat_statements.txt"
+    SELECT endpoint, calls, mean_ms, max_ms, query
+    FROM bench_pgss ORDER BY mean_ms DESC LIMIT 20;" > "$OUT/pg_stat_statements.txt"
+  psql "$DATABASE_URL" -q -c "DROP TABLE IF EXISTS bench_pgss;" >/dev/null
+  echo ""
+  echo "→ pg_stat_statements (per endpoint, slowest first): $OUT/pg_stat_statements.txt"
 fi
 
 echo ""

@@ -10,9 +10,12 @@
 # Env overrides: BASE_URL, USER_EMAIL, PASSWORD, DURATION (per-level, default 5s), LEVELS
 set -euo pipefail
 
-set -a; [ -f .env ] && . ./.env; set +a
+# ENV_FILE defaults to .env; with-bench-db.sh sets it to .env.bench to aim this
+# at the disposable clone instead.
+ENV_FILE="${ENV_FILE:-.env}"
+set -a; [ -f "$ENV_FILE" ] && . "$ENV_FILE"; set +a
 
-BASE_URL="${BASE_URL:-http://127.0.0.1:3000}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:${PORT:-3000}}"
 USER_EMAIL="${USER_EMAIL:-user0@example.com}"
 PASSWORD="${PASSWORD:-password123}"
 DURATION="${DURATION:-5s}"          # load time per concurrency level
@@ -24,13 +27,13 @@ for bin in curl jq psql oha; do
 done
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-OUT="benchmarks/results/$STAMP-discovery-sweep"
+OUT="benchmarks/results/discovery-sweep-$STAMP"
 mkdir -p "$OUT"
 echo "→ results: $OUT"
 
 TOKEN="$(curl -s -X POST "$BASE_URL/auth/login" \
   -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .token)"
+  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .access_token)"
 [ "$TOKEN" != "null" ] && [ -n "$TOKEN" ] || { echo "login failed for $USER_EMAIL"; exit 1; }
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
