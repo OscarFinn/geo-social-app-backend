@@ -68,20 +68,24 @@ IFS=$'\t' read -r LAT LNG < <(psql "$DATABASE_URL" -tA -F$'\t' -c "
 echo "→ centre: lat=$LAT lng=$LNG"
 
 # ── request helpers ───────────────────────────────────────────────────────────
+# CURL uses --compressed: it advertises gzip and decodes the reply, so the body
+# still parses for jq and %{size_download} is the compressed bytes on the wire —
+# the same gzipped payload the Flutter client receives.
 # The trailing newline in -w matters: without it `read` hits EOF and returns
 # non-zero, which under `set -e` would abort the script.
+CURL=(curl -s --compressed "${AUTH[@]}")
 full_row() { # label url   → label / points / payload / time
   local label="$1" url="$2" t size n
-  curl -s -o /dev/null "${AUTH[@]}" "$url" || true                 # warmup
-  read -r t size < <(curl -s -o /dev/null -w "%{time_total} %{size_download}\n" "${AUTH[@]}" "$url" || echo "ERR 0")
-  n=$(curl -s "${AUTH[@]}" "$url" | jq '.points | length' 2>/dev/null || echo '?')
+  "${CURL[@]}" -o /dev/null "$url" || true                         # warmup
+  read -r t size < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "ERR 0")
+  n=$("${CURL[@]}" "$url" | jq '.points | length' 2>/dev/null || echo '?')
   printf "  %-12s %-8s %-10s %ss\n" "$label" "$n" "$(human "$size")" "$t"
 }
 changed_row() { # label url   → label / upserts / removed / payload / time
   local label="$1" url="$2" t size body up rm
-  curl -s -o /dev/null "${AUTH[@]}" "$url" || true                 # warmup
-  read -r t size < <(curl -s -o /dev/null -w "%{time_total} %{size_download}\n" "${AUTH[@]}" "$url" || echo "ERR 0")
-  body="$(curl -s "${AUTH[@]}" "$url")"
+  "${CURL[@]}" -o /dev/null "$url" || true                         # warmup
+  read -r t size < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "ERR 0")
+  body="$("${CURL[@]}" "$url")"
   up=$(printf '%s' "$body" | jq '.upserts | length' 2>/dev/null || echo '?')
   rm=$(printf '%s' "$body" | jq '.removed_ids | length' 2>/dev/null || echo '?')
   printf "  %-12s %-8s %-8s %-10s %ss\n" "$label" "$up" "$rm" "$(human "$size")" "$t"
