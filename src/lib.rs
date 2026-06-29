@@ -11,6 +11,7 @@ pub mod users;
 
 use axum::{http::{header, Method}, routing::get, Json, Router};
 use state::AppState;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_scalar::{Scalar, Servable};
@@ -36,4 +37,9 @@ pub fn build_app(state: AppState) -> Router {
         .with_state(state)
         .merge(Scalar::with_url("/api", api))
         .layer(cors)
+        // gzip responses: the Flutter client sends Accept-Encoding: gzip and
+        // decodes it natively, so this shrinks the points payload with no client
+        // work. Outermost so it compresses the final bytes; the default predicate
+        // skips tiny (<32B) and already-encoded responses.
+        .layer(CompressionLayer::new())
 }
