@@ -846,6 +846,64 @@ async fn get_post_points_full_own_post_out_of_range_excluded(pool: PgPool) {
     assert!(points.is_empty());
 }
 
+// ── /posts/points (binary skeleton) ──────────────────────────────────────
+
+/// Seeds public / friends-only (friend + stranger) / own-private / stranger-private / draft /
+/// out-of-range posts and returns the caller. Exercises every branch of the visibility rule.
+async fn seed_points_mix(pool: &PgPool) -> Uuid {
+    let caller = seed_user_named(pool, "caller").await;
+    let friend = seed_user_named(pool, "friend").await;
+    let stranger = seed_user_named(pool, "stranger").await;
+    seed_friendship(pool, caller, friend).await;
+    insert_post(pool, stranger, "pub", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    insert_post(pool, friend, "friend-fo", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    insert_post(pool, stranger, "stranger-fo", LAT, LNG, None, PostType::TextOnly, Visibility::Friends, true).await.unwrap();
+    insert_post(pool, caller, "own-private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    insert_post(pool, stranger, "stranger-private", LAT, LNG, None, PostType::TextOnly, Visibility::Private, true).await.unwrap();
+    insert_post(pool, friend, "draft", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    insert_post(pool, stranger, "far", 0.0, 0.0, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    caller
+}
+
+fn flag_map(rows: impl IntoIterator<Item = (Uuid, bool, bool)>) -> std::collections::HashMap<Uuid, (bool, bool)> {
+    rows.into_iter().map(|(id, friend, own)| (id, (friend, own))).collect()
+}
+
+#[sqlx::test]
+async fn skeleton_matches_full_for_user(pool: PgPool) {
+    let caller = seed_points_mix(&pool).await;
+    let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, Caller::User(caller)).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), false, Caller::User(caller)).await.unwrap();
+    assert!(!skel.is_empty());
+    assert_eq!(
+        flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
+        flag_map(full.iter().map(|p| (p.id, p.is_friend, p.is_own))),
+    );
+}
+
+#[sqlx::test]
+async fn skeleton_matches_full_for_guest(pool: PgPool) {
+    seed_points_mix(&pool).await;
+    let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, Caller::Guest).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), false, Caller::Guest).await.unwrap();
+    assert!(!skel.is_empty());
+    assert_eq!(
+        flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
+        flag_map(full.iter().map(|p| (p.id, p.is_friend, p.is_own))),
+    );
+}
+
+#[sqlx::test]
+async fn skeleton_matches_full_for_friends_only(pool: PgPool) {
+    let caller = seed_points_mix(&pool).await;
+    let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), true, Caller::User(caller)).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), true, Caller::User(caller)).await.unwrap();
+    assert_eq!(
+        flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
+        flag_map(full.iter().map(|p| (p.id, p.is_friend, p.is_own))),
+    );
+}
+
 // ── /posts/points/changed (delta mode) ───────────────────────────────────
 
 #[sqlx::test]

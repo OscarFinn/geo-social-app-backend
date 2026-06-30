@@ -1,7 +1,8 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     Json,
+    response::IntoResponse,
 };
 use uuid::Uuid;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -15,18 +16,19 @@ use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
         get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_images_by_ids, get_post_points_delta, get_post_points_full,
-        get_post_points_stats, get_post_stats, get_posts_by_ids, hard_delete_post, insert_post,
-        publish_draft, remove_vote, restore_post,
+        get_post_by_id, get_post_images_by_ids, get_post_points_delta,
+        get_post_points_skeleton, get_post_points_stats, get_post_stats, get_posts_by_ids,
+        hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
         MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsChangedQuery, PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery,
+        PointsChangedQuery, PointsDeltaResponse, PointsQuery, PointsStatsQuery,
         PointsStatsResponse, PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
+    points_codec::encode_points,
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -435,15 +437,15 @@ async fn my_drafts(
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
 }
 
-/// Full readable-disc point set for client-side clustering. Open to guests (public posts in range;
-/// `friends_only` yields an empty set for a guest).
+/// Full readable-disc point set for client-side clustering, encoded as a compact binary payload.
+/// Open to guests (public posts in range; `friends_only` yields an empty set for a guest).
 #[utoipa::path(
     get,
     path = "/posts/points",
     tag = "Posts",
     params(PointsQuery),
     responses(
-        (status = 200, description = "Full point set", body = PointsFullResponse),
+        (status = 200, description = "Full point set (binary)", content_type = "application/octet-stream"),
         (status = 400, description = "Invalid params"),
         (status = 401, description = "Malformed or expired token"),
     )
@@ -452,13 +454,14 @@ async fn points(
     State(state): State<AppState>,
     caller: Caller,
     Query(params): Query<PointsQuery>,
-) -> Result<Json<PointsFullResponse>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let (points, snapshot_at) = get_post_points_full(
+    let (mut rows, snapshot_at) = get_post_points_skeleton(
         &state.pool, params.lat, params.lng, &filter, params.friends_only, caller,
     ).await?;
-    Ok(Json(PointsFullResponse { points, snapshot_at }))
+    let bytes = encode_points(&mut rows, params.lat, params.lng, snapshot_at);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
 
 /// Delta update for the readable-disc point set since the last full fetch. Open to guests.

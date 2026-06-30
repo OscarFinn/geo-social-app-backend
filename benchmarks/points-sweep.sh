@@ -78,7 +78,9 @@ full_row() { # label url   → label / points / payload / time
   local label="$1" url="$2" t size n
   "${CURL[@]}" -o /dev/null "$url" || true                         # warmup
   read -r t size < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "ERR 0")
-  n=$("${CURL[@]}" "$url" | jq '.points | length' 2>/dev/null || echo '?')
+  # point count N from the binary header (u32 little-endian after the version byte).
+  # Slurp all of stdin so curl finishes writing — a short read would SIGPIPE it.
+  n=$("${CURL[@]}" "$url" | perl -e 'local $/; my $b=<STDIN>; length($b)>=5 or exit; my(undef,$n)=unpack("CV",$b); print $n' 2>/dev/null || echo '?')
   printf "  %-12s %-8s %-10s %ss\n" "$label" "$n" "$(human "$size")" "$t"
 }
 changed_row() { # label url   → label / upserts / removed / payload / time

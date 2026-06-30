@@ -4,12 +4,14 @@ use h3o::Resolution;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
 use super::{
-    push_filter_conditions, push_friends_only_filter, push_is_friend_col, push_is_own_col,
-    push_own_or_in_range, push_post_select, push_readable_predicate, push_st_dwithin,
+    push_filter_conditions, push_friends_only_filter, push_friends_only_filter_arr,
+    push_is_friend_col, push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
+    push_post_select, push_readable_predicate, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
 use super::super::geo::lat_lng_to_cells;
+use super::super::points_codec::SkeletonRow;
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage, PostPoint,
     PostStats,
@@ -347,6 +349,54 @@ pub async fn get_post_points_full(
 
     let points = qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
     Ok((points, snapshot_at))
+}
+
+/// The caller's friend ids, or an empty list for a guest. Fetched once so the points query can
+/// resolve friendship by array membership instead of a per-row subquery.
+async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
+    match caller {
+        Caller::User(id) => Ok(
+            sqlx::query_scalar("SELECT friend_id FROM friendships WHERE user_id = $1")
+                .bind(id)
+                .fetch_all(pool)
+                .await?,
+        ),
+        Caller::Guest => Ok(Vec::new()),
+    }
+}
+
+/// Readable-disc points for the binary `/posts/points` payload. Same visibility rule and geofence
+/// as [`get_post_points_full`], but projects the slim [`SkeletonRow`] columns and resolves
+/// friendship via a prefetched id list rather than per-row subqueries.
+pub async fn get_post_points_skeleton(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    filter: &PostFilter,
+    friends_only: bool,
+    caller: Caller,
+) -> Result<(Vec<SkeletonRow>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let friends = fetch_friend_ids(pool, caller).await?;
+
+    let mut qb = QueryBuilder::new(
+        "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
+                p.upvotes - p.downvotes AS score, p.published_at, p.visibility, p.post_type, ",
+    );
+    push_is_friend_col_arr(&mut qb, &friends);
+    qb.push(", ");
+    push_is_own_col(&mut qb, caller);
+    qb.push(" FROM posts p WHERE ");
+    push_readable_predicate_arr(&mut qb, caller, &friends);
+    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
+    push_filter_conditions(&mut qb, filter);
+    if friends_only {
+        push_friends_only_filter_arr(&mut qb, &friends);
+    }
+
+    let rows = qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
+    Ok((rows, snapshot_at))
 }
 
 pub async fn get_post_points_delta(

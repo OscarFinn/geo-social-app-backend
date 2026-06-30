@@ -141,6 +141,43 @@ pub(super) fn push_friends_only_filter(qb: &mut QueryBuilder<sqlx::Postgres>, ca
     }
 }
 
+// ── Array-bound friend predicates ─────────────────────────────────────────────
+// Siblings of the `EXISTS`-over-`friendships` builders above, taking a friend-id list the caller
+// has already fetched once. They turn a per-row subquery into a single array membership test. An
+// empty list (a guest, or a user with no friends) makes every `= ANY` false, matching the guest
+// behaviour of the originals.
+
+/// `is_friend` projection against a prefetched friend list.
+pub(super) fn push_is_friend_col_arr(qb: &mut QueryBuilder<sqlx::Postgres>, friends: &[Uuid]) {
+    qb.push("(p.user_id = ANY(");
+    qb.push_bind(friends);
+    qb.push(")) AS is_friend");
+}
+
+/// Readable-row predicate against a prefetched friend list. Mirrors [`push_readable_predicate`]
+/// with the `friends`-tier branch resolved by array membership instead of a subquery.
+pub(super) fn push_readable_predicate_arr(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
+    match caller {
+        Caller::Guest => {
+            qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility = 'public')");
+        }
+        Caller::User(id) => {
+            qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND (p.visibility = 'public' OR p.user_id = ");
+            qb.push_bind(id);
+            qb.push(" OR (p.visibility = 'friends' AND p.user_id = ANY(");
+            qb.push_bind(friends);
+            qb.push("))))");
+        }
+    }
+}
+
+/// Restricts a query to a prefetched friend list; an empty list yields no rows.
+pub(super) fn push_friends_only_filter_arr(qb: &mut QueryBuilder<sqlx::Postgres>, friends: &[Uuid]) {
+    qb.push(" AND p.user_id = ANY(");
+    qb.push_bind(friends);
+    qb.push(")");
+}
+
 // ── Visibility check ──────────────────────────────────────────────────────────
 
 pub async fn post_visible_to(
