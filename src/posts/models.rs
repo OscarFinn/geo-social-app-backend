@@ -326,12 +326,3 @@ pub struct PointsStatsQuery {
     #[serde(default)]
     pub friends_only: bool,
 }
-
-/// Response from /posts/points/stats — score changes for in-range markers.
-#[derive(Serialize, ToSchema)]
-pub struct PointsStatsResponse {
-    /// Posts whose score changed since `since`; client replaces by id and re-sorts.
-    pub stats: Vec<PointStats>,
-    /// Server snapshot time — send back as `since` for the next poll.
-    pub snapshot_at: DateTime<Utc>,
-}

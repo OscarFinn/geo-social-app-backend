@@ -26,10 +26,10 @@ use super::{
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
         MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
         PointsChangedQuery, PointsQuery, PointsStatsQuery,
-        PointsStatsResponse, PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
+        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_points, encode_points_delta},
+    points_codec::{encode_points, encode_points_delta, encode_points_stats},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -571,14 +571,15 @@ async fn point_images(
     Ok(Json(PostImagesResponse { images }))
 }
 
-/// Score updates for in-range markers since the last poll. Open to guests.
+/// Score updates for in-range markers since the last poll, encoded as a compact binary payload.
+/// Open to guests.
 #[utoipa::path(
     get,
     path = "/posts/points/stats",
     tag = "Posts",
     params(PointsStatsQuery),
     responses(
-        (status = 200, description = "Score changes", body = PointsStatsResponse),
+        (status = 200, description = "Score changes (binary)", content_type = "application/octet-stream"),
         (status = 400, description = "Invalid params"),
         (status = 401, description = "Malformed or expired token"),
     )
@@ -587,11 +588,12 @@ async fn points_stats(
     State(state): State<AppState>,
     caller: Caller,
     Query(params): Query<PointsStatsQuery>,
-) -> Result<Json<PointsStatsResponse>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let (stats, snapshot_at) = get_post_points_stats(
+    let (mut stats, snapshot_at) = get_post_points_stats(
         &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, caller,
     ).await?;
-    Ok(Json(PointsStatsResponse { stats, snapshot_at }))
+    let bytes = encode_points_stats(&mut stats, snapshot_at);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }

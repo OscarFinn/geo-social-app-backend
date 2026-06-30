@@ -1,4 +1,5 @@
-//! Binary encoding for the `/posts/points` and `/posts/points/changed` payloads.
+//! Binary encoding for the `/posts/points`, `/posts/points/changed`, and `/posts/points/stats`
+//! payloads.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -8,7 +9,7 @@ use crate::codec::{
     geo,
     time::delta_seconds,
 };
-use super::{db::READABLE_RADIUS_M, models::{PostType, Visibility}};
+use super::{db::READABLE_RADIUS_M, models::{PointStats, PostType, Visibility}};
 
 /// A readable point fetched for the binary points payload. Omits `user_id`, which must not reach
 /// the client; the four flag fields are packed into one byte by [`pack_flags`].
@@ -169,6 +170,39 @@ pub fn encode_points_delta(
     for id in removed_ids.iter() {
         w.write_id(id.as_bytes());
     }
+
+    w.finish()
+}
+
+/// Encodes score-only updates for `/posts/points/stats` (version 3).
+///
+/// Rows are sorted ascending by `id` in place before encoding. Stats carry no position, so the
+/// header omits the coord/scale fields; only `base_time` is kept (the snapshot a client echoes
+/// as the next `since`). The header is followed by two columnar arrays — ids then scores — each
+/// with N entries in sorted row order. All integers are little-endian.
+///
+/// Wire format:
+/// - Header (13 bytes): `version u8 = 3` | `count u32` | `base_time i64`
+/// - Columns (N each): `id [u8; 16]` | `score i32`
+pub fn encode_points_stats(stats: &mut [PointStats], snapshot_at: DateTime<Utc>) -> Vec<u8> {
+    stats.sort_unstable_by_key(|s| s.id);
+
+    let n = stats.len();
+    let base_time = snapshot_at.timestamp();
+
+    // Header: 1 + 4 + 8 = 13 bytes; columns: N * (16 + 4) = N * 20 bytes.
+    let capacity = 13 + n * 20;
+    let mut w = ColumnWriter::with_capacity(capacity);
+
+    // Header
+    w.write_u8(3); // version — distinct from encode_points (1) and encode_points_delta (2)
+    w.write_u32(n as u32);
+    w.write_i64(base_time);
+
+    // id column
+    w.write_column(stats, |w, s| w.write_id(s.id.as_bytes()));
+    // score column
+    w.write_column(stats, |w, s| w.write_i32(s.score));
 
     w.finish()
 }
@@ -367,6 +401,53 @@ mod tests {
 
         // Removed-ids tail
         assert_eq!(r.read_id(), *id_removed.as_bytes());
+        assert_eq!(r.position(), buf.len(), "no trailing bytes");
+    }
+
+    /// Verifies the stats payload: version-3 header (count + base_time only, no coords), then
+    /// id-sorted id and score columns.
+    #[test]
+    fn encode_points_stats_round_trips() {
+        use crate::codec::columns::ColumnReader;
+        use chrono::TimeZone;
+        use uuid::uuid;
+
+        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+
+        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
+        let id_b = uuid!("00000000-0000-0000-0000-000000000002");
+        let id_c = uuid!("00000000-0000-0000-0000-000000000003");
+
+        // Deliberately out of id order to verify the sort.
+        let mut stats = vec![
+            PointStats { id: id_c, score: 30 },
+            PointStats { id: id_a, score: -5 },
+            PointStats { id: id_b, score: 12 },
+        ];
+        let n = stats.len();
+
+        let buf = encode_points_stats(&mut stats, snapshot_at);
+
+        // 13 header + 3 * 20 columns = 73
+        assert_eq!(buf.len(), 13 + n * 20, "unexpected encoded size");
+
+        let mut r = ColumnReader::new(&buf);
+
+        // Header
+        assert_eq!(r.read_u8(), 3, "version");
+        assert_eq!(r.read_u32(), n as u32, "count");
+        assert_eq!(r.read_i64(), snapshot_at.timestamp(), "base_time");
+
+        // id column — sorted order a, b, c
+        assert_eq!(r.read_id(), *id_a.as_bytes());
+        assert_eq!(r.read_id(), *id_b.as_bytes());
+        assert_eq!(r.read_id(), *id_c.as_bytes());
+
+        // score column — same sorted order
+        assert_eq!(r.read_i32(), -5); // id_a
+        assert_eq!(r.read_i32(), 12); // id_b
+        assert_eq!(r.read_i32(), 30); // id_c
+
         assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 }
