@@ -19,6 +19,7 @@ use super::{
         get_post_by_id, get_post_images_by_ids, get_post_points_delta,
         get_post_points_skeleton, get_post_points_stats, get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
+        READABLE_RADIUS_M,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
@@ -457,8 +458,13 @@ async fn points(
 ) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
+    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let inner = params.inner.unwrap_or(0.0);
+    if inner < 0.0 || inner >= outer {
+        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+    }
     let (mut rows, snapshot_at) = get_post_points_skeleton(
-        &state.pool, params.lat, params.lng, &filter, params.friends_only, caller,
+        &state.pool, params.lat, params.lng, inner, outer, &filter, params.friends_only, caller,
     ).await?;
     let bytes = encode_points(&mut rows, params.lat, params.lng, snapshot_at);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))

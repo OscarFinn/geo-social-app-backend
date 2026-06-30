@@ -238,6 +238,10 @@ pub struct PointsQuery {
     pub months: Option<String>,
     #[serde(default)]
     pub friends_only: bool,
+    /// Inner radius (m) of the requested band; 0 (default) starts at the disc centre.
+    pub inner: Option<f64>,
+    /// Outer radius (m) of the requested band; clamped to the readable radius (the default).
+    pub outer: Option<f64>,
 }
 
 #[derive(Deserialize, IntoParams)]

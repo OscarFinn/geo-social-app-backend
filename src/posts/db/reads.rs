@@ -4,7 +4,7 @@ use h3o::Resolution;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
 use super::{
-    push_filter_conditions, push_friends_only_filter, push_friends_only_filter_arr,
+    push_annulus, push_filter_conditions, push_friends_only_filter, push_friends_only_filter_arr,
     push_is_friend_col, push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
     push_post_select, push_readable_predicate, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
@@ -365,17 +365,22 @@ async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, Ap
     }
 }
 
-/// Readable-disc points for the binary `/posts/points` payload. Same visibility rule and geofence
-/// as [`get_post_points_full`], but projects the slim [`SkeletonRow`] columns and resolves
-/// friendship via a prefetched id list rather than per-row subqueries.
+/// Readable points for the binary `/posts/points` payload, optionally narrowed to the
+/// `(inner, outer]` metre band for radial-cursor chunking. `outer` is clamped to the readable
+/// radius — the geofence is absolute, so a client can't read past it by inflating `outer`. Same
+/// visibility rule as [`get_post_points_full`]; resolves friendship via a prefetched id list.
 pub async fn get_post_points_skeleton(
     pool: &PgPool,
     lat: f64,
     lng: f64,
+    inner: f64,
+    outer: f64,
     filter: &PostFilter,
     friends_only: bool,
     caller: Caller,
 ) -> Result<(Vec<SkeletonRow>, chrono::DateTime<chrono::Utc>), AppError> {
+    let outer = outer.min(READABLE_RADIUS_M);
+    let inner = inner.max(0.0);
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
     let friends = fetch_friend_ids(pool, caller).await?;
@@ -389,7 +394,7 @@ pub async fn get_post_points_skeleton(
     push_is_own_col(&mut qb, caller);
     qb.push(" FROM posts p WHERE ");
     push_readable_predicate_arr(&mut qb, caller, &friends);
-    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
+    push_annulus(&mut qb, lat, lng, inner, outer);
     push_filter_conditions(&mut qb, filter);
     if friends_only {
         push_friends_only_filter_arr(&mut qb, &friends);

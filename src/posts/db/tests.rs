@@ -873,7 +873,7 @@ fn flag_map(rows: impl IntoIterator<Item = (Uuid, bool, bool)>) -> std::collecti
 async fn skeleton_matches_full_for_user(pool: PgPool) {
     let caller = seed_points_mix(&pool).await;
     let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, Caller::User(caller)).await.unwrap();
-    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), false, Caller::User(caller)).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, 0.0, READABLE_RADIUS_M, &no_filter(), false, Caller::User(caller)).await.unwrap();
     assert!(!skel.is_empty());
     assert_eq!(
         flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
@@ -885,7 +885,7 @@ async fn skeleton_matches_full_for_user(pool: PgPool) {
 async fn skeleton_matches_full_for_guest(pool: PgPool) {
     seed_points_mix(&pool).await;
     let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), false, Caller::Guest).await.unwrap();
-    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), false, Caller::Guest).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, 0.0, READABLE_RADIUS_M, &no_filter(), false, Caller::Guest).await.unwrap();
     assert!(!skel.is_empty());
     assert_eq!(
         flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
@@ -897,11 +897,38 @@ async fn skeleton_matches_full_for_guest(pool: PgPool) {
 async fn skeleton_matches_full_for_friends_only(pool: PgPool) {
     let caller = seed_points_mix(&pool).await;
     let (full, _) = get_post_points_full(&pool, LAT, LNG, &no_filter(), true, Caller::User(caller)).await.unwrap();
-    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, &no_filter(), true, Caller::User(caller)).await.unwrap();
+    let (skel, _) = get_post_points_skeleton(&pool, LAT, LNG, 0.0, READABLE_RADIUS_M, &no_filter(), true, Caller::User(caller)).await.unwrap();
     assert_eq!(
         flag_map(skel.iter().map(|r| (r.id, r.is_friend, r.is_own))),
         flag_map(full.iter().map(|p| (p.id, p.is_friend, p.is_own))),
     );
+}
+
+#[sqlx::test]
+async fn skeleton_clamps_outer_to_readable_radius(pool: PgPool) {
+    let user = seed_user(&pool).await;
+    // ~700m north — outside the 500m readable radius. A public post here is the only distance gate
+    // in the points query, so it must stay hidden even when the client asks for a huge `outer`.
+    let far_lat = LAT + 700.0 / 111_320.0;
+    insert_post(&pool, user, "far", far_lat, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (rows, _) = get_post_points_skeleton(&pool, LAT, LNG, 0.0, 10_000.0, &no_filter(), false, Caller::User(user)).await.unwrap();
+    assert!(rows.is_empty());
+}
+
+#[sqlx::test]
+async fn skeleton_annulus_partitions_the_disc(pool: PgPool) {
+    let user = seed_user(&pool).await;
+    for d in [100.0, 250.0, 450.0] {
+        insert_post(&pool, user, "p", LAT + d / 111_320.0, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    }
+    let f = &no_filter();
+    type IdSet = std::collections::HashSet<Uuid>;
+    let full: IdSet = get_post_points_skeleton(&pool, LAT, LNG, 0.0, READABLE_RADIUS_M, f, false, Caller::User(user)).await.unwrap().0.into_iter().map(|r| r.id).collect();
+    let near: IdSet = get_post_points_skeleton(&pool, LAT, LNG, 0.0, 300.0, f, false, Caller::User(user)).await.unwrap().0.into_iter().map(|r| r.id).collect();
+    let far: IdSet = get_post_points_skeleton(&pool, LAT, LNG, 300.0, READABLE_RADIUS_M, f, false, Caller::User(user)).await.unwrap().0.into_iter().map(|r| r.id).collect();
+    assert_eq!(full.len(), 3);
+    assert!(near.is_disjoint(&far), "bands overlap");
+    assert_eq!(&near | &far, full, "bands don't cover the disc");
 }
 
 // ── /posts/points/changed (delta mode) ───────────────────────────────────

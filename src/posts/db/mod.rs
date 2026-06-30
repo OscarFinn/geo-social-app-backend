@@ -63,6 +63,16 @@ pub(super) fn push_st_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, l
     push_dwithin_expr(qb, lat, lng, radius_m);
 }
 
+/// Restricts to posts in the `(inner, outer]` metre band around the point. `inner = 0` is the full
+/// disc out to `outer`.
+pub(super) fn push_annulus(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, inner: f64, outer: f64) {
+    push_st_dwithin(qb, lat, lng, outer);
+    if inner > 0.0 {
+        qb.push(" AND NOT ");
+        push_dwithin_expr(qb, lat, lng, inner);
+    }
+}
+
 /// The single-post geofence rule: the caller's own posts are readable from anywhere, everyone
 /// else's only within `radius_m`. A guest has no own posts, so this collapses to in-range only —
 /// which keeps the geofence absolute (only an author escapes it).
