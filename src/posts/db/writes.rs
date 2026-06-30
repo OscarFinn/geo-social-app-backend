@@ -18,21 +18,21 @@ pub async fn insert_post(
     visibility: Visibility,
     publish: bool,
 ) -> Result<Uuid, AppError> {
+    let id = Uuid::now_v7();
     let h3_r9 = h3_cells(lat, lng)?;
     let wkt = format!("POINT({lng} {lat})");
 
-    let post_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO posts (user_id, body, location, h3_r9, image_url, post_type, visibility, published_at)
-         VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END)
-         RETURNING id",
+    sqlx::query(
+        "INSERT INTO posts (id, user_id, body, location, h3_r9, image_url, post_type, visibility, published_at)
+         VALUES ($1, $2, $3, ST_GeomFromText($4, 4326), $5, $6, $7, $8, CASE WHEN $9 THEN now() ELSE NULL END)",
     )
-    .bind(user_id).bind(body).bind(&wkt)
+    .bind(id).bind(user_id).bind(body).bind(&wkt)
     .bind(&h3_r9)
     .bind(image_url).bind(post_type).bind(visibility).bind(publish)
-    .fetch_one(pool)
+    .execute(pool)
     .await?;
 
-    Ok(post_id)
+    Ok(id)
 }
 
 // ── Votes ─────────────────────────────────────────────────────────────────────

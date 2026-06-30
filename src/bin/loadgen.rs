@@ -263,7 +263,7 @@ fn generate_users(cfg: &Config, rng: &mut StdRng, anchors: &[(&str, f64, f64)], 
             let avatar_url = (rng.r#gen::<f64>() < 0.30)
                 .then(|| format!("https://picsum.photos/seed/av{n}/200/200"));
             User {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 username: format!("user{n}"),
                 email: format!("user{n}@example.com"),
                 display_name,
@@ -345,7 +345,7 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User], anchors: &[(&s
             let body = bodies[i % bodies.len()].to_string();
 
             Post {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 user_id: user.id,
                 body,
                 lat,
@@ -428,7 +428,7 @@ fn generate_comments(rng: &mut StdRng, users: &[User], posts: &[Post]) -> Vec<Co
             let base = post.published_at.unwrap_or(post.pinned_at);
             let created_at = (base + Duration::seconds(rng.gen_range(0..86400 * 60))).min(now);
             comments.push(Comment {
-                id: Uuid::new_v4(),
+                id: Uuid::now_v7(),
                 post_id: post.id,
                 user_id: author.id,
                 body,
@@ -510,7 +510,7 @@ fn push_request(
         return;
     }
     requests.push(FriendRequest {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         requester_id: users[i].id,
         addressee_id: users[j].id,
         created_at: now - Duration::seconds(rng.gen_range(0..30 * 86400)),
