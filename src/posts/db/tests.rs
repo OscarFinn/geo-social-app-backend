@@ -939,7 +939,7 @@ async fn get_post_points_delta_crescent_upsert(pool: PgPool) {
     let post_id = insert_post(&pool, user_id, "here", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     // since = PAST, prev position = 0,0 (post not in prev disc)
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, 0.0, 0.0, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, LAT, LNG, 0.0, 0.0, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert_eq!(upserts.len(), 1);
     assert_eq!(upserts[0].id, post_id);
@@ -954,7 +954,7 @@ async fn get_post_points_delta_published_since_upsert(pool: PgPool) {
     backdate_access_at(&pool, post_id).await;
     publish_draft(&pool, post_id, user_id).await.unwrap();
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert!(upserts.iter().any(|p| p.id == post_id));
     assert!(removed_ids.is_empty());
@@ -969,7 +969,7 @@ async fn get_post_points_delta_vote_not_in_delta(pool: PgPool) {
     // Vote (bumps engagement_at, NOT access_at)
     apply_vote(&pool, post_id, user_id, "up").await.unwrap();
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert!(!upserts.iter().any(|p| p.id == post_id));
     assert!(!removed_ids.contains(&post_id));
@@ -982,7 +982,7 @@ async fn get_post_points_delta_soft_deleted_removed(pool: PgPool) {
     backdate_access_at(&pool, post_id).await;
     soft_delete_post(&pool, post_id, user_id).await.unwrap();
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert!(removed_ids.contains(&post_id));
     assert!(!upserts.iter().any(|p| p.id == post_id));
@@ -997,7 +997,7 @@ async fn get_post_points_delta_visibility_change_removed(pool: PgPool) {
     // Author makes it private — caller can no longer see it
     edit_post(&pool, post_id, author, &EditPostRequest { body: None, visibility: Some(Visibility::Private) }).await.unwrap();
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(caller),
+        &pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(caller),
     ).await.unwrap();
     assert!(removed_ids.contains(&post_id));
     assert!(!upserts.iter().any(|p| p.id == post_id));
@@ -1011,7 +1011,7 @@ async fn get_post_points_delta_restored_upsert(pool: PgPool) {
     backdate_access_at(&pool, post_id).await;
     restore_post(&pool, post_id, user_id).await.unwrap();
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, LAT, LNG, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert!(upserts.iter().any(|p| p.id == post_id));
     assert!(!removed_ids.contains(&post_id));
@@ -1024,10 +1024,49 @@ async fn get_post_points_delta_out_of_range_not_in_removed(pool: PgPool) {
     backdate_access_at(&pool, post_id).await;
     // Caller moves away — post now out of range, but access_at unchanged, so client drops locally
     let (upserts, removed_ids, _) = get_post_points_delta(
-        &pool, 0.0, 0.0, LAT, LNG, ts(PAST), &no_filter(), false, Caller::User(user_id),
+        &pool, 0.0, 0.0, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), &no_filter(), false, Caller::User(user_id),
     ).await.unwrap();
     assert!(!removed_ids.contains(&post_id));
     assert!(!upserts.iter().any(|p| p.id == post_id));
+}
+
+/// Outer clamped to the readable radius: a post beyond 500 m must not appear even if
+/// the client passes a huge `outer`. The geofence is absolute.
+#[sqlx::test]
+async fn get_post_points_delta_outer_clamp_excludes_beyond_readable_radius(pool: PgPool) {
+    let user = seed_user(&pool).await;
+    let far_lat = LAT + 700.0 / 111_320.0; // ~700m north, outside 500m
+    insert_post(&pool, user, "far", far_lat, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    let (upserts, _, _) = get_post_points_delta(
+        &pool, LAT, LNG, 0.0, 0.0, 0.0, 100_000.0, ts(PAST), &no_filter(), false, Caller::User(user),
+    ).await.unwrap();
+    assert!(upserts.is_empty(), "post beyond readable radius must not appear");
+}
+
+/// Non-anchor band (outer < READABLE_RADIUS_M): temporal and tombstone scans do not run,
+/// so a published-since post at the same position is absent from upserts, and a soft-deleted
+/// post is absent from removed_ids.
+#[sqlx::test]
+async fn get_post_points_delta_non_anchor_suppresses_temporal_and_tombstone(pool: PgPool) {
+    let user_id = seed_user(&pool).await;
+
+    // Post that would appear via temporal scan (published after `since`, stationary).
+    let temporal_id = insert_post(&pool, user_id, "temporal", LAT, LNG, None, PostType::TextOnly, Visibility::Public, false).await.unwrap();
+    backdate_access_at(&pool, temporal_id).await;
+    publish_draft(&pool, temporal_id, user_id).await.unwrap(); // bumps access_at
+
+    // Post that would appear via tombstone scan (soft-deleted, stationary).
+    let tomb_id = insert_post(&pool, user_id, "tomb", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, tomb_id).await;
+    soft_delete_post(&pool, tomb_id, user_id).await.unwrap();
+
+    // Non-anchor band: inner=10, outer=100 — both posts are stationary (prev==new), so the
+    // spatial half also returns nothing. Neither scan runs.
+    let (upserts, removed_ids, _) = get_post_points_delta(
+        &pool, LAT, LNG, LAT, LNG, 10.0, 100.0, ts(PAST), &no_filter(), false, Caller::User(user_id),
+    ).await.unwrap();
+    assert!(!upserts.iter().any(|r| r.id == temporal_id), "temporal post must not appear on non-anchor band");
+    assert!(!removed_ids.contains(&tomb_id), "tombstone must not appear on non-anchor band");
 }
 
 // ── /posts/points/stats ───────────────────────────────────────────────────

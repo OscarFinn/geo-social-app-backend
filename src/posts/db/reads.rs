@@ -6,7 +6,7 @@ use crate::error::AppError;
 use super::{
     push_annulus, push_filter_conditions, push_friends_only_filter, push_friends_only_filter_arr,
     push_is_friend_col, push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
-    push_post_select, push_readable_predicate, push_readable_predicate_arr, push_st_dwithin,
+    push_post_select, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
@@ -321,6 +321,20 @@ fn push_points_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     qb.push(" FROM posts p WHERE true");
 }
 
+/// Pushes the SkeletonRow SELECT columns and `FROM posts p WHERE ` opener. Used by
+/// `get_post_points_skeleton` and the spatial/temporal sub-queries inside
+/// `get_post_points_delta` so the column list is the single source of truth.
+fn push_skeleton_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
+    qb.push(
+        "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
+                p.upvotes - p.downvotes AS score, p.published_at, p.visibility, p.post_type, ",
+    );
+    push_is_friend_col_arr(qb, friends);
+    qb.push(", ");
+    push_is_own_col(qb, caller);
+    qb.push(" FROM posts p WHERE ");
+}
+
 fn push_prev_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, prev_lat: f64, prev_lng: f64) {
     qb.push(" ST_DWithin(p.location::geography, ST_SetSRID(ST_MakePoint(");
     qb.push_bind(prev_lng);
@@ -385,14 +399,8 @@ pub async fn get_post_points_skeleton(
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
     let friends = fetch_friend_ids(pool, caller).await?;
 
-    let mut qb = QueryBuilder::new(
-        "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
-                p.upvotes - p.downvotes AS score, p.published_at, p.visibility, p.post_type, ",
-    );
-    push_is_friend_col_arr(&mut qb, &friends);
-    qb.push(", ");
-    push_is_own_col(&mut qb, caller);
-    qb.push(" FROM posts p WHERE ");
+    let mut qb = QueryBuilder::new("");
+    push_skeleton_select(&mut qb, caller, &friends);
     push_readable_predicate_arr(&mut qb, caller, &friends);
     push_annulus(&mut qb, lat, lng, inner, outer);
     push_filter_conditions(&mut qb, filter);
@@ -404,49 +412,77 @@ pub async fn get_post_points_skeleton(
     Ok((rows, snapshot_at))
 }
 
+/// Membership and content delta for `/posts/points/changed`.
+///
+/// Membership additions are restricted to the `(inner, outer]` band. An "anchor call" is one
+/// where `outer >= READABLE_RADIUS_M` after clamping: only then does the function also run the
+/// temporal content-change scan and tombstone scan, and treat the cursor as advancing. Non-anchor
+/// (mid-sweep) calls return spatial membership additions only — empty removed list, no content
+/// overlay — so they can't be mistaken for a full delta cycle.
 pub async fn get_post_points_delta(
     pool: &PgPool,
     lat: f64,
     lng: f64,
     prev_lat: f64,
     prev_lng: f64,
+    inner: f64,
+    outer: f64,
     since: chrono::DateTime<chrono::Utc>,
     filter: &PostFilter,
     friends_only: bool,
     caller: Caller,
-) -> Result<(Vec<PostPoint>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
+) -> Result<(Vec<SkeletonRow>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
+    let outer = outer.min(READABLE_RADIUS_M);
+    let inner = inner.max(0.0);
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let friends = fetch_friend_ids(pool, caller).await?;
+    let is_anchor = outer >= READABLE_RADIUS_M;
 
-    // Upserts: readable + in new disc + (walked into range OR access changed)
-    let mut upsert_qb = QueryBuilder::new("");
-    push_points_select(&mut upsert_qb, caller);
-    push_visibility_filter(&mut upsert_qb, caller);
-    push_st_dwithin(&mut upsert_qb, lat, lng, READABLE_RADIUS_M);
-    upsert_qb.push(" AND (NOT");
-    push_prev_dwithin(&mut upsert_qb, prev_lat, prev_lng);
-    upsert_qb.push(" OR p.access_at > ");
-    upsert_qb.push_bind(since);
-    upsert_qb.push(")");
-    push_filter_conditions(&mut upsert_qb, filter);
-    if friends_only { push_friends_only_filter(&mut upsert_qb, caller); }
+    // Spatial membership query: posts newly in the `(inner, outer]` band that weren't in the prev disc.
+    let mut spatial_qb = QueryBuilder::new("");
+    push_skeleton_select(&mut spatial_qb, caller, &friends);
+    push_readable_predicate_arr(&mut spatial_qb, caller, &friends);
+    push_annulus(&mut spatial_qb, lat, lng, inner, outer);
+    spatial_qb.push(" AND NOT");
+    push_prev_dwithin(&mut spatial_qb, prev_lat, prev_lng);
+    push_filter_conditions(&mut spatial_qb, filter);
+    if friends_only {
+        push_friends_only_filter_arr(&mut spatial_qb, &friends);
+    }
+    let mut upserts: Vec<SkeletonRow> = spatial_qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
 
-    let upserts = upsert_qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
+    let mut removed_ids: Vec<Uuid> = Vec::new();
 
-    // Tombstones: was in prev disc + changed since + no longer readable or in-range. The
-    // "no longer readable" half reuses the shared predicate negated, so it can't drift from the
-    // positive visibility rule applied to the upsert query above.
-    let mut remove_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
-    push_prev_dwithin(&mut remove_qb, prev_lat, prev_lng);
-    remove_qb.push(" AND p.access_at > ");
-    remove_qb.push_bind(since);
-    remove_qb.push(" AND NOT (");
-    push_readable_predicate(&mut remove_qb, caller);
-    push_st_dwithin(&mut remove_qb, lat, lng, READABLE_RADIUS_M);
-    remove_qb.push(")");
+    if is_anchor {
+        // Temporal content query: full disc, readable posts whose access_at changed since `since`.
+        let mut temporal_qb = QueryBuilder::new("");
+        push_skeleton_select(&mut temporal_qb, caller, &friends);
+        push_readable_predicate_arr(&mut temporal_qb, caller, &friends);
+        push_st_dwithin(&mut temporal_qb, lat, lng, READABLE_RADIUS_M);
+        temporal_qb.push(" AND p.access_at > ").push_bind(since);
+        push_filter_conditions(&mut temporal_qb, filter);
+        if friends_only {
+            push_friends_only_filter_arr(&mut temporal_qb, &friends);
+        }
+        let temporal: Vec<SkeletonRow> = temporal_qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
 
-    let removed_ids: Vec<Uuid> = remove_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("id")).collect();
+        upserts.extend(temporal);
+        upserts.sort_unstable_by_key(|r| r.id);
+        upserts.dedup_by_key(|r| r.id);
+
+        // Tombstone query: was in prev disc, changed since `since`, no longer readable or in new disc.
+        let mut tomb_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
+        push_prev_dwithin(&mut tomb_qb, prev_lat, prev_lng);
+        tomb_qb.push(" AND p.access_at > ").push_bind(since);
+        tomb_qb.push(" AND NOT (");
+        push_readable_predicate_arr(&mut tomb_qb, caller, &friends);
+        push_st_dwithin(&mut tomb_qb, lat, lng, READABLE_RADIUS_M);
+        tomb_qb.push(")");
+
+        removed_ids = tomb_qb.build().fetch_all(pool).await?
+            .iter().map(|r| r.get("id")).collect();
+    }
 
     Ok((upserts, removed_ids, snapshot_at))
 }

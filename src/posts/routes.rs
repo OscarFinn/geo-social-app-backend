@@ -25,11 +25,11 @@ use super::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
         MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsChangedQuery, PointsDeltaResponse, PointsQuery, PointsStatsQuery,
+        PointsChangedQuery, PointsQuery, PointsStatsQuery,
         PointsStatsResponse, PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::encode_points,
+    points_codec::{encode_points, encode_points_delta},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -470,14 +470,17 @@ async fn points(
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
 
-/// Delta update for the readable-disc point set since the last full fetch. Open to guests.
+/// Delta update for the readable-disc point set since the last full fetch, encoded as a compact
+/// binary payload. Membership additions are restricted to the `(inner, outer]` band; content
+/// changes and tombstones are only included on anchor calls (where `outer` reaches the full
+/// readable radius). Open to guests.
 #[utoipa::path(
     get,
     path = "/posts/points/changed",
     tag = "Posts",
     params(PointsChangedQuery),
     responses(
-        (status = 200, description = "Delta update", body = PointsDeltaResponse),
+        (status = 200, description = "Delta update (binary)", content_type = "application/octet-stream"),
         (status = 400, description = "Invalid params"),
         (status = 401, description = "Malformed or expired token"),
     )
@@ -486,20 +489,27 @@ async fn points_changed(
     State(state): State<AppState>,
     caller: Caller,
     Query(params): Query<PointsChangedQuery>,
-) -> Result<Json<PointsDeltaResponse>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
     validate_coords(params.prev_lat, params.prev_lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let (upserts, removed_ids, snapshot_at) = get_post_points_delta(
+    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let inner = params.inner.unwrap_or(0.0);
+    if inner < 0.0 || inner >= outer {
+        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+    }
+    let (mut upserts, mut removed_ids, snapshot_at) = get_post_points_delta(
         &state.pool,
         params.lat, params.lng,
         params.prev_lat, params.prev_lng,
+        inner, outer,
         params.since,
         &filter,
         params.friends_only,
         caller,
     ).await?;
-    Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
+    let bytes = encode_points_delta(&mut upserts, &mut removed_ids, params.lat, params.lng, snapshot_at);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
 
 /// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;

@@ -1,4 +1,4 @@
-//! Binary encoding for the `/posts/points` payload.
+//! Binary encoding for the `/posts/points` and `/posts/points/changed` payloads.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -50,6 +50,38 @@ pub fn pack_flags(row: &SkeletonRow) -> u8 {
     f
 }
 
+/// Writes the six point columns (id, lat_off, lng_off, score, pub_delta, flags) into `w` for
+/// an already-sorted row slice. Called by both [`encode_points`] and [`encode_points_delta`] so
+/// the column layout is guaranteed identical between the two formats.
+fn write_point_columns(
+    w: &mut ColumnWriter,
+    rows: &[SkeletonRow],
+    base_lat: f64,
+    base_lng: f64,
+    lat_scale: f64,
+    lng_scale: f64,
+    snapshot_at: DateTime<Utc>,
+) {
+    // id column
+    w.write_column(rows, |w, r| w.write_id(r.id.as_bytes()));
+    // lat_off column
+    w.write_column(rows, |w, r| {
+        let (lat_off, _) = geo::project(r.lat, r.lng, base_lat, base_lng, lat_scale, lng_scale);
+        w.write_i16(lat_off);
+    });
+    // lng_off column
+    w.write_column(rows, |w, r| {
+        let (_, lng_off) = geo::project(r.lat, r.lng, base_lat, base_lng, lat_scale, lng_scale);
+        w.write_i16(lng_off);
+    });
+    // score column
+    w.write_column(rows, |w, r| w.write_i32(r.score));
+    // pub_delta column
+    w.write_column(rows, |w, r| w.write_u32(delta_seconds(snapshot_at, r.published_at)));
+    // flags column
+    w.write_column(rows, |w, r| w.write_u8(pack_flags(r)));
+}
+
 /// Encodes a mutable slice of skeleton rows into the compact binary points payload.
 ///
 /// Rows are sorted ascending by `id` in place before encoding. The header is followed by
@@ -85,24 +117,58 @@ pub fn encode_points(
     w.write_f64(lng_scale);
     w.write_i64(base_time);
 
-    // id column
-    w.write_column(rows, |w, r| w.write_id(r.id.as_bytes()));
-    // lat_off column
-    w.write_column(rows, |w, r| {
-        let (lat_off, _) = geo::project(r.lat, r.lng, base_lat, base_lng, lat_scale, lng_scale);
-        w.write_i16(lat_off);
-    });
-    // lng_off column
-    w.write_column(rows, |w, r| {
-        let (_, lng_off) = geo::project(r.lat, r.lng, base_lat, base_lng, lat_scale, lng_scale);
-        w.write_i16(lng_off);
-    });
-    // score column
-    w.write_column(rows, |w, r| w.write_i32(r.score));
-    // pub_delta column
-    w.write_column(rows, |w, r| w.write_u32(delta_seconds(snapshot_at, r.published_at)));
-    // flags column
-    w.write_column(rows, |w, r| w.write_u8(pack_flags(r)));
+    write_point_columns(&mut w, rows, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
+
+    w.finish()
+}
+
+/// Encodes a binary delta payload for `/posts/points/changed` (version 2).
+///
+/// Both slices are sorted ascending in place before encoding. The header is followed by the same
+/// six upsert columns as [`encode_points`], then a raw tail of removed ids.
+///
+/// Wire format:
+/// - Header (49 bytes): `version u8 = 2` | `upsert_count u32` | `removed_count u32`
+///   | `base_lat f64` | `base_lng f64` | `lat_scale f64` | `lng_scale f64` | `base_time i64`
+/// - Upsert columns (N each, identical layout to [`encode_points`]):
+///   `id [u8;16]` | `lat_off i16` | `lng_off i16` | `score i32` | `pub_delta u32` | `flags u8`
+/// - Removed-ids tail: `removed_count` × 16-byte UUIDs, sorted ascending.
+pub fn encode_points_delta(
+    upserts: &mut [SkeletonRow],
+    removed_ids: &mut [Uuid],
+    base_lat: f64,
+    base_lng: f64,
+    snapshot_at: DateTime<Utc>,
+) -> Vec<u8> {
+    upserts.sort_unstable_by_key(|r| r.id);
+    removed_ids.sort_unstable();
+
+    let n = upserts.len();
+    let m = removed_ids.len();
+    let (lat_scale, lng_scale) = geo::scales_for(READABLE_RADIUS_M, base_lat);
+    let base_time = snapshot_at.timestamp();
+
+    // Header: 1 + 4 + 4 + 8 + 8 + 8 + 8 + 8 = 49 bytes
+    // Upsert columns: N * 29 bytes; removed tail: M * 16 bytes
+    let capacity = 49 + n * 29 + m * 16;
+    let mut w = ColumnWriter::with_capacity(capacity);
+
+    // Header
+    w.write_u8(2); // version — distinct from encode_points (1) so formats can't be confused
+    w.write_u32(n as u32);
+    w.write_u32(m as u32);
+    w.write_f64(base_lat);
+    w.write_f64(base_lng);
+    w.write_f64(lat_scale);
+    w.write_f64(lng_scale);
+    w.write_i64(base_time);
+
+    write_point_columns(&mut w, upserts, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
+
+    // Removed-ids tail
+    for id in removed_ids.iter() {
+        w.write_id(id.as_bytes());
+    }
 
     w.finish()
 }
@@ -235,5 +301,72 @@ mod tests {
         assert_eq!((flags_c >> 1) & 1, 1, "c: is_own");
         assert_eq!((flags_c >> 2) & 0b11, 2, "c: private");
         assert_eq!((flags_c >> 4) & 0b11, 2, "c: text_only");
+    }
+
+    /// Verifies the delta payload: header is version 2 with both counts, upsert columns are
+    /// id-sorted and identical in layout to encode_points, removed-ids tail follows immediately.
+    #[test]
+    fn encode_points_delta_round_trips() {
+        use crate::codec::columns::ColumnReader;
+        use chrono::TimeZone;
+        use uuid::uuid;
+
+        let base_lat = 51.5074f64;
+        let base_lng = -0.1278f64;
+        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+
+        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
+        let id_b = uuid!("00000000-0000-0000-0000-000000000002");
+        let id_removed = uuid!("00000000-0000-0000-0000-000000000099");
+
+        let published_100s_ago = snapshot_at - chrono::Duration::seconds(100);
+        let published_200s_ago = snapshot_at - chrono::Duration::seconds(200);
+
+        // Deliberately out of id order to verify the sort.
+        let mut upserts = vec![
+            SkeletonRow { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: published_200s_ago, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
+            SkeletonRow { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: published_100s_ago, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
+        ];
+        let mut removed = vec![id_removed];
+
+        let buf = encode_points_delta(&mut upserts, &mut removed, base_lat, base_lng, snapshot_at);
+
+        // 49 header + 2*29 upserts + 1*16 removed = 49 + 58 + 16 = 123
+        assert_eq!(buf.len(), 123, "unexpected encoded size");
+
+        let mut r = ColumnReader::new(&buf);
+
+        // Header
+        assert_eq!(r.read_u8(), 2, "version");
+        assert_eq!(r.read_u32(), 2, "upsert_count");
+        assert_eq!(r.read_u32(), 1, "removed_count");
+        assert!((r.read_f64() - base_lat).abs() < 1e-15, "base_lat");
+        assert!((r.read_f64() - base_lng).abs() < 1e-15, "base_lng");
+        let _lat_scale = r.read_f64();
+        let _lng_scale = r.read_f64();
+        assert_eq!(r.read_i64(), snapshot_at.timestamp(), "base_time");
+
+        // id column — sorted order a, b
+        assert_eq!(r.read_id(), *id_a.as_bytes());
+        assert_eq!(r.read_id(), *id_b.as_bytes());
+
+        // lat_off, lng_off (two each — just consume)
+        r.read_i16(); r.read_i16(); // lat_off a, b
+        r.read_i16(); r.read_i16(); // lng_off a, b
+
+        // score column
+        assert_eq!(r.read_i32(), 1); // id_a
+        assert_eq!(r.read_i32(), 2); // id_b
+
+        // pub_delta column
+        assert_eq!(r.read_u32(), 100); // id_a
+        assert_eq!(r.read_u32(), 200); // id_b
+
+        // flags column (two bytes — just consume)
+        r.read_u8(); r.read_u8();
+
+        // Removed-ids tail
+        assert_eq!(r.read_id(), *id_removed.as_bytes());
+        assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 }

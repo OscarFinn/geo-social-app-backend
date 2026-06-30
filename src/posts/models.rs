@@ -256,24 +256,10 @@ pub struct PointsChangedQuery {
     pub months: Option<String>,
     #[serde(default)]
     pub friends_only: bool,
-}
-
-/// Full-mode response from /posts/points.
-#[derive(Serialize, ToSchema)]
-pub struct PointsFullResponse {
-    pub points: Vec<PostPoint>,
-    /// Server snapshot time — send back as `since` for the next delta fetch.
-    pub snapshot_at: DateTime<Utc>,
-}
-
-/// Delta-mode response from /posts/points.
-#[derive(Serialize, ToSchema)]
-pub struct PointsDeltaResponse {
-    /// New-to-client or changed-while-present; client replaces by id.
-    pub upserts: Vec<PostPoint>,
-    /// Posts the client held that are now deleted or hidden.
-    pub removed_ids: Vec<Uuid>,
-    pub snapshot_at: DateTime<Utc>,
+    /// Inner radius (m) of the requested band; 0 (default) starts at the disc centre.
+    pub inner: Option<f64>,
+    /// Outer radius (m) of the requested band; clamped to the readable radius (the default).
+    pub outer: Option<f64>,
 }
 
 // ── /posts/by-ids ─────────────────────────────────────────────────────────────
