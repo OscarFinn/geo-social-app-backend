@@ -124,11 +124,13 @@ echo "── probe (single request, warm) ──"
 printf "  %-16s %10s  %10s\n" "endpoint" "time" "payload"
 probe() { # name url [extra curl args...]
   local name="$1" url="$2"; shift 2
-  curl -s -o /dev/null "${AUTH[@]}" "$@" "$url" || true              # warmup
+  # --compressed mirrors the Flutter client (sends Accept-Encoding: gzip, decodes
+  # the reply), so size_download below is the gzipped bytes actually on the wire.
+  curl -s --compressed -o /dev/null "${AUTH[@]}" "$@" "$url" || true  # warmup
   local t size
   # Trailing newline matters: without it `read` hits EOF and returns non-zero,
   # which under `set -e` would abort the whole script.
-  read -r t size < <(curl -s -o /dev/null -w "%{time_total} %{size_download}\n" "${AUTH[@]}" "$@" "$url" || echo "ERR 0")
+  read -r t size < <(curl -s --compressed -o /dev/null -w "%{time_total} %{size_download}\n" "${AUTH[@]}" "$@" "$url" || echo "ERR 0")
   printf "  %-16s %9ss  %10s\n" "$name" "$t" "$(human "$size")"
 }
 probe discovery     "$DISCOVERY"
@@ -153,19 +155,21 @@ probe me_deleted    "$ME_DELETED"
 
 # ── Points payload breakdown (the initial app-load grab) ─────────────────────
 # /posts/points is the full point set the client downloads to draw the map on
-# load. Total payload is what the device pulls over the wire; per-point is that
-# total divided by the number of points — a high per-point figure means each
-# marker is carrying more JSON than the map needs to render it.
-PTS_BODY="$(curl -s "${AUTH[@]}" "$POINTS")"
-PTS_BYTES=$(printf '%s' "$PTS_BODY" | wc -c | tr -d ' ')
+# load. `gzipped` is what the device actually pulls over the wire; `per-point` is
+# the *uncompressed* JSON per marker (decoded body / point count) — the field-bloat
+# metric that dropping image_url / rounding coords improves, separate from what
+# gzip then does to it on the wire.
+PTS_BODY="$(curl -s --compressed "${AUTH[@]}" "$POINTS")"
+PTS_RAW=$(printf '%s' "$PTS_BODY" | wc -c | tr -d ' ')
 PTS_N=$(printf '%s' "$PTS_BODY" | jq '.points | length')
+PTS_WIRE=$(curl -s --compressed -o /dev/null -w '%{size_download}' "${AUTH[@]}" "$POINTS")
 echo ""
 echo "── points payload (initial app-load grab) ──"
 if [ "${PTS_N:-0}" -gt 0 ]; then
-  printf "  points=%s  total=%s  per-point=%s\n" \
-    "$PTS_N" "$(human "$PTS_BYTES")" "$(human $((PTS_BYTES / PTS_N)))"
+  printf "  points=%s  gzipped=%s  per-point(raw)=%s\n" \
+    "$PTS_N" "$(human "$PTS_WIRE")" "$(human $((PTS_RAW / PTS_N)))"
 else
-  printf "  points=0  total=%s  per-point=n/a\n" "$(human "$PTS_BYTES")"
+  printf "  points=0  gzipped=%s  per-point(raw)=n/a\n" "$(human "$PTS_WIRE")"
 fi
 } | tee "$OUT/probe.txt" || true
 
@@ -208,7 +212,7 @@ load() { # name url [extra oha args...]
   # Aim for N requests but interrupt at CAP seconds — oha prints its summary on
   # SIGINT, so we always get stats for whatever it completed. A watchdog fires
   # the signal; if oha finishes first we just cancel the watchdog.
-  oha --no-tui -n "$N" -c "$C" "${AUTH[@]}" "$@" "$url" > "$OUT/$name.txt" 2>&1 &
+  oha --no-tui -n "$N" -c "$C" -H "Accept-Encoding: gzip" "${AUTH[@]}" "$@" "$url" > "$OUT/$name.txt" 2>&1 &
   local opid=$!
   ( sleep "$CAP"; kill -INT "$opid" 2>/dev/null ) &
   local wpid=$!
