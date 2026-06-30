@@ -501,15 +501,16 @@ pub async fn get_post_points_stats(
 ) -> Result<(Vec<PointStats>, chrono::DateTime<chrono::Utc>), AppError> {
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let friends = fetch_friend_ids(pool, caller).await?;
 
     let mut qb = QueryBuilder::new(
-        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE true",
+        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE ",
     );
-    push_visibility_filter(&mut qb, caller);
+    push_readable_predicate_arr(&mut qb, caller, &friends);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     qb.push(" AND p.engagement_at > ").push_bind(since);
     push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller); }
+    if friends_only { push_friends_only_filter_arr(&mut qb, &friends); }
 
     let stats = qb.build_query_as::<PointStats>().fetch_all(pool).await?;
     Ok((stats, snapshot_at))
