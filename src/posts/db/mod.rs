@@ -142,19 +142,6 @@ pub(super) fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Ca
     qb.push(" FROM posts p JOIN users u ON u.id = p.user_id");
 }
 
-/// Restricts a points/map query to the caller's friends' posts. A guest has no friends, so the
-/// filter is unsatisfiable (`AND false`) — a guest who passes `friends_only` gets an empty set.
-pub(super) fn push_friends_only_filter(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
-    match caller {
-        Caller::User(id) => {
-            qb.push(" AND EXISTS (SELECT 1 FROM friendships f WHERE f.user_id = ");
-            qb.push_bind(id);
-            qb.push(" AND f.friend_id = p.user_id)");
-        }
-        Caller::Guest => { qb.push(" AND false"); }
-    }
-}
-
 // ── Array-bound friend predicates ─────────────────────────────────────────────
 // Siblings of the `EXISTS`-over-`friendships` builders above, taking a friend-id list the caller
 // has already fetched once. They turn a per-row subquery into a single array membership test. An

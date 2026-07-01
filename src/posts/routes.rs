@@ -576,16 +576,13 @@ async fn map(
         return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
     }
 
-    // Filtering is parked (see docs/map_endpoint.md) — always the empty filter, never
-    // friends-only, for both the near query and the far aggregation below.
-    let empty_filter = PostFilter { from: None, to: None, months: None };
-
     // One friend prefetch shared across both layers — get_map_near and get_map_far each take the
-    // id list instead of re-deriving it from the caller.
+    // id list instead of re-deriving it from the caller. Filtering is parked (see
+    // docs/map_endpoint.md): the near query and far aggregation are always unfiltered.
     let friends = fetch_friend_ids(&state.pool, caller).await?;
 
     let (mut near, snapshot_at) = get_map_near(
-        &state.pool, params.lat, params.lng, inner, outer, &empty_filter, false, caller, &friends,
+        &state.pool, params.lat, params.lng, inner, outer, caller, &friends,
     ).await?;
 
     let cell_id = |s: &str| -> Result<u64, AppError> {

@@ -183,34 +183,6 @@ pub struct StatsQuery {
 
 // ── /posts/points ─────────────────────────────────────────────────────────────
 
-/// Round a coordinate to 7 decimal places (~1.1cm) at serialization. A raw f64
-/// serialises with its full ~17-digit tail, which is noise below ~1cm and bloats
-/// the points payload; 7dp keeps marker precision while trimming that tail.
-fn round7<S: serde::Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_f64((x * 1e7).round() / 1e7)
-}
-
-/// Slim point for client-side clustering — returned by /posts/points. Carries no
-/// image_url: thumbnails are fetched on demand for cluster leaders via
-/// /posts/images, keeping this per-point payload as small as possible.
-#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
-pub struct PostPoint {
-    pub id: Uuid,
-    #[serde(serialize_with = "round7")]
-    pub lat: f64,
-    #[serde(serialize_with = "round7")]
-    pub lng: f64,
-    /// h3_r9 cell — discovery dedup key; client does no H3 computation.
-    pub cell: String,
-    /// upvotes - downvotes; refreshed via /posts/stats, not this feed.
-    pub score: i32,
-    pub published_at: DateTime<Utc>,
-    pub visibility: Visibility,
-    pub is_friend: bool,
-    pub is_own: bool,
-    pub post_type: PostType,
-}
-
 #[derive(Deserialize, IntoParams)]
 pub struct PointsChangedQuery {
     pub lat: f64,

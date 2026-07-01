@@ -4,8 +4,8 @@ use h3o::Resolution;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
 use super::{
-    push_annulus, push_filter_conditions, push_friends_only_filter, push_friends_only_filter_arr,
-    push_is_friend_col, push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
+    push_annulus, push_filter_conditions, push_friends_only_filter_arr,
+    push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
     push_post_select, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use super::super::geo::lat_lng_to_cells;
 use super::super::points_codec::NearPoint;
 use super::super::models::{
-    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage, PostPoint,
+    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage,
     PostStats,
 };
 
@@ -288,19 +288,6 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
 
 // ── Points feed ───────────────────────────────────────────────────────────────
 
-const POINTS_SELECT: &str =
-    "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
-            p.h3_r9 AS cell, p.upvotes - p.downvotes AS score,
-            p.published_at, p.visibility, p.post_type, ";
-
-fn push_points_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
-    qb.push(POINTS_SELECT);
-    push_is_friend_col(qb, caller);
-    qb.push(", ");
-    push_is_own_col(qb, caller);
-    qb.push(" FROM posts p WHERE true");
-}
-
 /// Pushes the NearPoint SELECT columns and `FROM posts p WHERE ` opener. Used by
 /// `get_map_near` and the spatial/temporal sub-queries inside
 /// `get_post_points_delta` so the column list is the single source of truth.
@@ -323,28 +310,6 @@ fn push_prev_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, prev_lat: f64, prev_
     qb.push(format!("), 4326)::geography, {})", READABLE_RADIUS_M));
 }
 
-pub async fn get_post_points_full(
-    pool: &PgPool,
-    lat: f64,
-    lng: f64,
-    filter: &PostFilter,
-    friends_only: bool,
-    caller: Caller,
-) -> Result<(Vec<PostPoint>, chrono::DateTime<chrono::Utc>), AppError> {
-    let snapshot_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-
-    let mut qb = QueryBuilder::new("");
-    push_points_select(&mut qb, caller);
-    push_visibility_filter(&mut qb, caller);
-    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
-    push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller); }
-
-    let points = qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
-    Ok((points, snapshot_at))
-}
-
 /// The caller's friend ids, or an empty list for a guest. Fetched once so the points query can
 /// resolve friendship by array membership instead of a per-row subquery. `pub(crate)` so callers
 /// that need to share one prefetch across multiple queries (e.g. the `/map` handler, across its
@@ -364,17 +329,16 @@ pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Ve
 
 /// Readable points for the `/map` near layer, optionally narrowed to the `(inner, outer]` metre
 /// band for radial-cursor chunking. `outer` is clamped to the readable radius — the geofence is
-/// absolute, so a client can't read past it by inflating `outer`. Same visibility rule as
-/// [`get_post_points_full`]; resolves friendship via the prefetched `friends` id list (shared with
-/// the far layer by the caller).
+/// absolute, so a client can't read past it by inflating `outer`. Visibility follows the readable
+/// predicate (own posts plus the public/friends-tier the caller may see); friendship resolves via
+/// the prefetched `friends` id list, shared with the far layer by the caller. `/map` parks
+/// filtering, so this carries no `PostFilter` or `friends_only`.
 pub async fn get_map_near(
     pool: &PgPool,
     lat: f64,
     lng: f64,
     inner: f64,
     outer: f64,
-    filter: &PostFilter,
-    friends_only: bool,
     caller: Caller,
     friends: &[Uuid],
 ) -> Result<(Vec<NearPoint>, chrono::DateTime<chrono::Utc>), AppError> {
@@ -387,10 +351,6 @@ pub async fn get_map_near(
     push_near_select(&mut qb, caller, friends);
     push_readable_predicate_arr(&mut qb, caller, friends);
     push_annulus(&mut qb, lat, lng, inner, outer);
-    push_filter_conditions(&mut qb, filter);
-    if friends_only {
-        push_friends_only_filter_arr(&mut qb, friends);
-    }
 
     let rows = qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
     Ok((rows, snapshot_at))
