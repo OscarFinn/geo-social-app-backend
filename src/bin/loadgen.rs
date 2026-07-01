@@ -46,6 +46,20 @@ const ANCHORS: &[(&str, f64, f64)] = &[
     ("Vauxhall",       51.4855, -0.1228),
 ];
 
+// ── Uniform-density corridor (movement-delta benchmarking) ─────────────────────
+// A rectangle of uniformly-distributed public posts so a 500 m near disc anywhere along the
+// north–south centre-line sees a roughly constant count — unlike the Gaussian anchor clusters,
+// whose density falls off (which is what makes the /map/delta-vs-/map crossover sweep meaningless).
+// Placed at (51.80, -0.10): ~27 km north of the anchor cluster, with zero existing posts within
+// 7 km, so the fill is the only density here (near and far both clean). Spans the bench's movement
+// path — a 0→1000 m northward move plus the 500 m near disc on each end. The bench pins its movement
+// leg to (CORRIDOR_LAT, CORRIDOR_LNG); keep these in sync with benchmarks/map-sweep.sh.
+const CORRIDOR_LAT: f64 = 51.8000;
+const CORRIDOR_LNG: f64 = -0.1000;
+const CORRIDOR_SOUTH_M: f64 = 500.0;   // south of the start point (the disc at move = 0)
+const CORRIDOR_NORTH_M: f64 = 1500.0;  // 1000 m move + the 500 m disc at the far end
+const CORRIDOR_HALF_WIDTH_M: f64 = 600.0;
+
 // ── Defaults ──────────────────────────────────────────────────────────────────
 const DEFAULT_USERS: usize = 5_000;
 const DEFAULT_POSTS: usize = 250_000;
@@ -58,6 +72,7 @@ struct Config {
     seed: u64,
     truncate: bool,
     around: Option<String>,
+    corridor: Option<usize>,
 }
 
 impl Config {
@@ -67,6 +82,7 @@ impl Config {
         let mut seed = DEFAULT_SEED;
         let mut truncate = false;
         let mut around = None;
+        let mut corridor = None;
 
         let args: Vec<String> = std::env::args().collect();
         let mut i = 1;
@@ -89,12 +105,16 @@ impl Config {
                     i += 1;
                     around = Some(args[i].clone());
                 }
+                "--corridor" => {
+                    i += 1;
+                    corridor = Some(args[i].parse().expect("--corridor must be an integer"));
+                }
                 other => eprintln!("unknown arg: {other}"),
             }
             i += 1;
         }
 
-        Config { users, posts, seed, truncate, around }
+        Config { users, posts, seed, truncate, around, corridor }
     }
 }
 
@@ -357,6 +377,41 @@ fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User], anchors: &[(&s
                 pinned_at,
                 published_at,
                 engagement_at,
+            }
+        })
+        .collect()
+}
+
+/// Uniformly-distributed public posts filling the benchmark corridor (see the `CORRIDOR_*` consts).
+/// All public + published, so the whole block is readable near-layer density for any caller — a flat
+/// disc count along the movement path, which the Gaussian anchor clusters don't give.
+fn generate_corridor_posts(count: usize, rng: &mut StdRng, users: &[User]) -> Vec<Post> {
+    let now = Utc::now();
+    let two_years_secs = 2 * 365 * 86400i64;
+    let lat_lo = CORRIDOR_LAT - CORRIDOR_SOUTH_M / 111_320.0;
+    let lat_hi = CORRIDOR_LAT + CORRIDOR_NORTH_M / 111_320.0;
+    let lng_half = CORRIDOR_HALF_WIDTH_M / (111_320.0 * CORRIDOR_LAT.to_radians().cos());
+
+    (0..count)
+        .map(|_| {
+            let user = &users[rng.gen_range(0..users.len())];
+            let lat = rng.gen_range(lat_lo..lat_hi);
+            let lng = rng.gen_range(CORRIDOR_LNG - lng_half..CORRIDOR_LNG + lng_half);
+            let h3_r9 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
+            let pinned_at = now - Duration::seconds(rng.gen_range(0..two_years_secs));
+            Post {
+                id: Uuid::now_v7(),
+                user_id: user.id,
+                body: "Corridor benchmark post".to_string(),
+                lat,
+                lng,
+                h3_r9,
+                image_url: None,
+                post_type: "text_only",
+                visibility: "public",
+                pinned_at,
+                published_at: Some(pinned_at),
+                engagement_at: pinned_at,
             }
         })
         .collect()
@@ -736,7 +791,11 @@ async fn main() -> anyhow::Result<()> {
 
     print!("Generating {} posts... ", cfg.posts);
     let _ = std::io::Write::flush(&mut std::io::stdout());
-    let posts = generate_posts(&cfg, &mut rng, &users, &anchors);
+    let mut posts = generate_posts(&cfg, &mut rng, &users, &anchors);
+    if let Some(n) = cfg.corridor {
+        println!("→ corridor: {n} uniform-density posts at ({CORRIDOR_LAT}, {CORRIDOR_LNG})");
+        posts.extend(generate_corridor_posts(n, &mut rng, &users));
+    }
     println!("done");
 
     print!("Generating votes... ");
