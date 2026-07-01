@@ -14,32 +14,30 @@ use crate::{
 };
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, fetch_friend_ids, get_discovery_changed,
+        apply_vote, delete_post, edit_post, fetch_friend_ids,
         get_map_far, get_map_far_delta, get_map_near, get_map_near_delta,
         get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_images_by_ids, get_post_points_delta,
+        get_post_by_id, get_post_images_by_ids,
         get_post_points_stats, get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
     geo::{cell_id_to_u64, lat_lng_to_cells},
     models::{
-        CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
+        CreatePostRequest, DeletedPostSummary,
         EditPostRequest, GetPostQuery,
         MapDeltaQuery, MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsChangedQuery, PointsStatsQuery,
+        PointsStatsQuery,
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_map_delta, encode_points_delta, encode_points_stats, FarCell},
+    points_codec::{encode_map, encode_map_delta, encode_points_stats, FarCell},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_post))
         .routes(routes!(stats))
-        .routes(routes!(discovery_changed))
-        .routes(routes!(points_changed))
         .routes(routes!(points_stats))
         .routes(routes!(map))
         .routes(routes!(map_delta))
@@ -115,38 +113,6 @@ async fn create_post(
     )
     .await?;
     Ok(Json(IdResponse { id: post_id }))
-}
-
-/// Discovery delta — cells newly in range or whose count changed since the last poll,
-/// plus cells that dropped out. Open to guests (public count only).
-#[utoipa::path(
-    get,
-    path = "/posts/discovery/changed",
-    tag = "Discovery",
-    params(DiscoveryChangedQuery),
-    responses(
-        (status = 200, description = "Cluster delta", body = DiscoveryChangedResponse),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Malformed or expired token"),
-    )
-)]
-async fn discovery_changed(
-    State(state): State<AppState>,
-    caller: Caller,
-    Query(params): Query<DiscoveryChangedQuery>,
-) -> Result<Json<DiscoveryChangedResponse>, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    validate_coords(params.prev_lat, params.prev_lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let (changed, removed_cell_ids, snapshot_at) = get_discovery_changed(
-        &state.pool,
-        params.lat, params.lng,
-        params.prev_lat, params.prev_lng,
-        params.since,
-        &filter,
-        caller,
-    ).await?;
-    Ok(Json(DiscoveryChangedResponse { changed, removed_cell_ids, snapshot_at }))
 }
 
 /// Bulk engagement stats for a set of posts (votes, comment counts). Open to guests; a guest's
@@ -414,48 +380,6 @@ async fn my_drafts(
     auth: AuthUser,
 ) -> Result<Json<Vec<Post>>, AppError> {
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
-}
-
-/// Delta update for the readable-disc point set since the last full fetch, encoded as a compact
-/// binary payload. Membership additions are restricted to the `(inner, outer]` band; content
-/// changes and tombstones are only included on anchor calls (where `outer` reaches the full
-/// readable radius). Open to guests.
-#[utoipa::path(
-    get,
-    path = "/posts/points/changed",
-    tag = "Posts",
-    params(PointsChangedQuery),
-    responses(
-        (status = 200, description = "Delta update (binary)", content_type = "application/octet-stream"),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Malformed or expired token"),
-    )
-)]
-async fn points_changed(
-    State(state): State<AppState>,
-    caller: Caller,
-    Query(params): Query<PointsChangedQuery>,
-) -> Result<impl IntoResponse, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    validate_coords(params.prev_lat, params.prev_lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
-    let inner = params.inner.unwrap_or(0.0);
-    if inner < 0.0 || inner >= outer {
-        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
-    }
-    let (mut upserts, mut removed_ids, snapshot_at) = get_post_points_delta(
-        &state.pool,
-        params.lat, params.lng,
-        params.prev_lat, params.prev_lng,
-        inner, outer,
-        params.since,
-        &filter,
-        params.friends_only,
-        caller,
-    ).await?;
-    let bytes = encode_points_delta(&mut upserts, &mut removed_ids, params.lat, params.lng, snapshot_at);
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
 
 /// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;

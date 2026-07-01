@@ -50,26 +50,6 @@ pub struct Post {
     pub is_friend: bool,
 }
 
-/// Aggregate cluster — returned by /posts/discovery.
-#[derive(Serialize, sqlx::FromRow, ToSchema)]
-pub struct DiscoveryCluster {
-    pub cell_id: String,
-    pub post_count: i64,
-    pub friend_count: i64,
-}
-
-/// Delta response from /posts/discovery/changed.
-#[derive(Serialize, ToSchema)]
-pub struct DiscoveryChangedResponse {
-    /// Cells newly in range, or in-range cells whose count changed since `since`
-    /// (count may be 0 — the client zeroes/hides those). Client replaces by cell_id.
-    pub changed: Vec<DiscoveryCluster>,
-    /// Cells that dropped out of range — client drops them.
-    pub removed_cell_ids: Vec<String>,
-    /// Server snapshot time — send back as `since` for the next poll.
-    pub snapshot_at: DateTime<Utc>,
-}
-
 /// Engagement stats only — returned by /posts/stats for incremental refresh.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct PostStats {
@@ -155,19 +135,6 @@ pub struct GetPostQuery {
 }
 
 #[derive(Deserialize, IntoParams)]
-pub struct DiscoveryChangedQuery {
-    pub lat: f64,
-    pub lng: f64,
-    pub prev_lat: f64,
-    pub prev_lng: f64,
-    pub since: DateTime<Utc>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    /// Comma-separated month numbers 1–12.
-    pub months: Option<String>,
-}
-
-#[derive(Deserialize, IntoParams)]
 pub struct MyPostsQuery {
     #[serde(default = "default_limit")]
     pub limit: u32,
@@ -179,26 +146,6 @@ pub struct MyPostsQuery {
 pub struct StatsQuery {
     /// Comma-separated post UUIDs.
     pub ids: String,
-}
-
-// ── /posts/points ─────────────────────────────────────────────────────────────
-
-#[derive(Deserialize, IntoParams)]
-pub struct PointsChangedQuery {
-    pub lat: f64,
-    pub lng: f64,
-    pub prev_lat: f64,
-    pub prev_lng: f64,
-    pub since: DateTime<Utc>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    pub months: Option<String>,
-    #[serde(default)]
-    pub friends_only: bool,
-    /// Inner radius (m) of the requested band; 0 (default) starts at the disc centre.
-    pub inner: Option<f64>,
-    /// Outer radius (m) of the requested band; clamped to the readable radius (the default).
-    pub outer: Option<f64>,
 }
 
 // ── /posts/by-ids ─────────────────────────────────────────────────────────────

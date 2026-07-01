@@ -8,13 +8,13 @@ use super::{
     push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
     push_post_select, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
-    DISCOVERY_RADIUS_M, MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
+    MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
 use std::collections::HashMap;
 use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
 use super::super::points_codec::{FarCell, NearPoint};
 use super::super::models::{
-    DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage,
+    DeletedPostSummary, PointStats, Post, PostFilter, PostImage,
     PostStats,
 };
 
@@ -77,129 +77,6 @@ pub async fn get_post_images_by_ids(
     push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
 
     Ok(qb.build_query_as().fetch_all(pool).await?)
-}
-
-// ── Discovery ─────────────────────────────────────────────────────────────────
-
-/// Public + friend per-cell aggregation over a given cell set. Single source of truth
-/// for both /posts/discovery (full) and /posts/discovery/changed (delta) so the two
-/// can't diverge. Returns only non-empty cells.
-async fn aggregate_discovery_cells(
-    pool: &PgPool,
-    cells: &[String],
-    filter: &PostFilter,
-    caller: Caller,
-) -> Result<std::collections::HashMap<String, (i64, i64)>, AppError> {
-    if cells.is_empty() {
-        return Ok(std::collections::HashMap::new());
-    }
-
-    // post_count is the public "busy-ness" signal. Counting only public/active/published
-    // posts lets this match idx_posts_discovery_public for an index-only, no-sort scan.
-    let mut pub_qb = QueryBuilder::new("SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.h3_r9 = ANY(");
-    pub_qb.push_bind(cells);
-    pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
-    push_filter_conditions(&mut pub_qb, filter);
-    pub_qb.push(" GROUP BY p.h3_r9");
-    let public: Vec<(String, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
-
-    // friend_count is the per-caller presence overlay: friends' posts (public or friends-tier,
-    // never private). Driven from the friend set via idx_posts_user_id and grouped by cell —
-    // deliberately NOT filtered by `h3_r9 = ANY(cells)` in SQL. Including the cell array here
-    // made the planner rebuild the ~817-cell bitmap once per friend (the discovery bottleneck:
-    // ~400ms). Instead we fetch all the friends' posts (a small set) and drop out-of-range cells
-    // in the merge below. Caveat: this scales with the friends' TOTAL post count, not the cell
-    // count — fine while mutual-friend graphs stay bounded; revisit (cell-restricted custom plan)
-    // if a power-user profile ever makes it hurt. A friend's public post counts in both numbers.
-    // A guest has no friends, so the overlay is empty and only the public count shows.
-    let friends: Vec<(String, i64)> = match caller {
-        Caller::User(id) => {
-            let mut fr_qb = QueryBuilder::new(
-                "SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = "
-            );
-            fr_qb.push_bind(id);
-            fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
-            push_filter_conditions(&mut fr_qb, filter);
-            fr_qb.push(" GROUP BY p.h3_r9");
-            fr_qb.build_query_as().fetch_all(pool).await?
-        }
-        Caller::Guest => Vec::new(),
-    };
-
-    // Merge on the union of cells: a cell shows if it has public activity or friend activity.
-    // The friend query returns all of the friends' cells, so restrict it to the given cells here.
-    let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
-    let mut by_cell: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
-    for (cell, count) in public {
-        by_cell.entry(cell).or_insert((0, 0)).0 = count;
-    }
-    for (cell, count) in friends {
-        if cell_set.contains(cell.as_str()) {
-            by_cell.entry(cell).or_insert((0, 0)).1 = count;
-        }
-    }
-    Ok(by_cell)
-}
-
-/// Movement + content delta for the discovery grid. Returns counts for cells newly in
-/// range (the caller moved) or whose count changed since `since` (a post was
-/// published/deleted/hidden/restored — all bump access_at), plus the ids of cells that
-/// dropped out of range. Discovery counts are position-independent per cell, so an
-/// in-range cell only needs recounting when its content changed — keeping this far
-/// cheaper than re-tallying the whole ~800-cell disc on every move.
-pub async fn get_discovery_changed(
-    pool: &PgPool,
-    lat: f64,
-    lng: f64,
-    prev_lat: f64,
-    prev_lng: f64,
-    since: chrono::DateTime<chrono::Utc>,
-    filter: &PostFilter,
-    caller: Caller,
-) -> Result<(Vec<DiscoveryCluster>, Vec<String>, chrono::DateTime<chrono::Utc>), AppError> {
-    let snapshot_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-
-    let new_cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
-    let prev_cells = lat_lng_to_cells(prev_lat, prev_lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
-    let new_set: std::collections::HashSet<&str> = new_cells.iter().map(String::as_str).collect();
-    let prev_set: std::collections::HashSet<&str> = prev_cells.iter().map(String::as_str).collect();
-
-    // Cells newly in range (movement), cells that dropped out, and the overlap.
-    let entered: Vec<String> = new_cells.iter().filter(|c| !prev_set.contains(c.as_str())).cloned().collect();
-    let removed_cell_ids: Vec<String> = prev_cells.iter().filter(|c| !new_set.contains(c.as_str())).cloned().collect();
-    let overlap: Vec<String> = new_cells.iter().filter(|c| prev_set.contains(c.as_str())).cloned().collect();
-
-    // Overlap cells whose content changed since `since` — any access event (publish / delete /
-    // visibility / restore) bumps access_at, so this catches every count-affecting change.
-    let mut det_qb = QueryBuilder::new("SELECT DISTINCT p.h3_r9 FROM posts p WHERE p.h3_r9 = ANY(");
-    det_qb.push_bind(overlap.as_slice());
-    det_qb.push(") AND p.access_at > ");
-    det_qb.push_bind(since);
-    push_filter_conditions(&mut det_qb, filter);
-    let changed_overlap: Vec<String> = det_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("h3_r9")).collect();
-
-    // Count the union of entered + content-changed cells (the two sets are disjoint).
-    let mut cells_to_count: Vec<String> = entered.clone();
-    cells_to_count.extend(changed_overlap.iter().cloned());
-    let by_cell = aggregate_discovery_cells(pool, &cells_to_count, filter, caller).await?;
-
-    let mut changed: Vec<DiscoveryCluster> = Vec::new();
-    // Entered cells: include only if non-empty (matches full discovery, which omits empty cells).
-    for cell in entered {
-        if let Some(&(post_count, friend_count)) = by_cell.get(&cell) {
-            changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
-        }
-    }
-    // Content-changed cells: include even at 0/0 so the client zeroes out a cell whose last post left.
-    for cell in changed_overlap {
-        let (post_count, friend_count) = by_cell.get(&cell).copied().unwrap_or((0, 0));
-        changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
-    }
-    changed.sort_by(|a, b| b.post_count.cmp(&a.post_count));
-
-    Ok((changed, removed_cell_ids, snapshot_at))
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
@@ -290,7 +167,7 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
 
 /// Pushes the NearPoint SELECT columns and `FROM posts p WHERE ` opener. Used by
 /// `get_map_near` and the spatial/temporal sub-queries inside
-/// `get_post_points_delta` so the column list is the single source of truth.
+/// `get_map_near_delta` so the column list is the single source of truth.
 fn push_near_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
     qb.push(
         "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
@@ -357,81 +234,6 @@ pub async fn get_map_near(
 
     let rows = qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
     Ok((rows, snapshot_at))
-}
-
-/// Membership and content delta for `/posts/points/changed`.
-///
-/// Membership additions are restricted to the `(inner, outer]` band. An "anchor call" is one
-/// where `outer >= READABLE_RADIUS_M` after clamping: only then does the function also run the
-/// temporal content-change scan and tombstone scan, and treat the cursor as advancing. Non-anchor
-/// (mid-sweep) calls return spatial membership additions only — empty removed list, no content
-/// overlay — so they can't be mistaken for a full delta cycle.
-pub async fn get_post_points_delta(
-    pool: &PgPool,
-    lat: f64,
-    lng: f64,
-    prev_lat: f64,
-    prev_lng: f64,
-    inner: f64,
-    outer: f64,
-    since: chrono::DateTime<chrono::Utc>,
-    filter: &PostFilter,
-    friends_only: bool,
-    caller: Caller,
-) -> Result<(Vec<NearPoint>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
-    let outer = outer.min(READABLE_RADIUS_M);
-    let inner = inner.max(0.0);
-    let snapshot_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let friends = fetch_friend_ids(pool, caller).await?;
-    let is_anchor = outer >= READABLE_RADIUS_M;
-
-    // Spatial membership query: posts newly in the `(inner, outer]` band that weren't in the prev disc.
-    let mut spatial_qb = QueryBuilder::new("");
-    push_near_select(&mut spatial_qb, caller, &friends);
-    push_readable_predicate_arr(&mut spatial_qb, caller, &friends);
-    push_annulus(&mut spatial_qb, lat, lng, inner, outer);
-    spatial_qb.push(" AND NOT");
-    push_within_near(&mut spatial_qb, prev_lat, prev_lng);
-    push_filter_conditions(&mut spatial_qb, filter);
-    if friends_only {
-        push_friends_only_filter_arr(&mut spatial_qb, &friends);
-    }
-    let mut upserts: Vec<NearPoint> = spatial_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
-
-    let mut removed_ids: Vec<Uuid> = Vec::new();
-
-    if is_anchor {
-        // Temporal content query: full disc, readable posts whose access_at changed since `since`.
-        let mut temporal_qb = QueryBuilder::new("");
-        push_near_select(&mut temporal_qb, caller, &friends);
-        push_readable_predicate_arr(&mut temporal_qb, caller, &friends);
-        push_st_dwithin(&mut temporal_qb, lat, lng, READABLE_RADIUS_M);
-        temporal_qb.push(" AND p.access_at > ").push_bind(since);
-        push_filter_conditions(&mut temporal_qb, filter);
-        if friends_only {
-            push_friends_only_filter_arr(&mut temporal_qb, &friends);
-        }
-        let temporal: Vec<NearPoint> = temporal_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
-
-        upserts.extend(temporal);
-        upserts.sort_unstable_by_key(|r| r.id);
-        upserts.dedup_by_key(|r| r.id);
-
-        // Tombstone query: was in prev disc, changed since `since`, no longer readable or in new disc.
-        let mut tomb_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
-        push_within_near(&mut tomb_qb, prev_lat, prev_lng);
-        tomb_qb.push(" AND p.access_at > ").push_bind(since);
-        tomb_qb.push(" AND NOT (");
-        push_readable_predicate_arr(&mut tomb_qb, caller, &friends);
-        push_st_dwithin(&mut tomb_qb, lat, lng, READABLE_RADIUS_M);
-        tomb_qb.push(")");
-
-        removed_ids = tomb_qb.build().fetch_all(pool).await?
-            .iter().map(|r| r.get("id")).collect();
-    }
-
-    Ok((upserts, removed_ids, snapshot_at))
 }
 
 /// Near-layer delta for `/map/delta` under the two-anchor model. Returns the `NEAR_POINTS` upserts,

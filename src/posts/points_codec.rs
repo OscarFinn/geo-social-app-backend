@@ -1,5 +1,4 @@
-//! Binary encoding for the `/posts/points/changed`, `/posts/points/stats`, `/map`, and `/map/delta`
-//! payloads.
+//! Binary encoding for the `/posts/points/stats`, `/map`, and `/map/delta` payloads.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -56,7 +55,7 @@ pub fn pack_flags(row: &NearPoint) -> u8 {
 }
 
 /// Writes the six point columns (id, lat_off, lng_off, score, pub_delta, flags) into `w` for
-/// an already-sorted row slice. Shared by [`encode_points_delta`] and [`encode_map`] so the near
+/// an already-sorted row slice. Shared by [`encode_map`] and [`encode_map_delta`] so the near
 /// point column layout is guaranteed identical across those payloads.
 fn write_point_columns(
     w: &mut ColumnWriter,
@@ -87,57 +86,6 @@ fn write_point_columns(
     w.write_column(rows, |w, r| w.write_u8(pack_flags(r)));
 }
 
-/// Encodes a binary delta payload for `/posts/points/changed` (version 2).
-///
-/// Both slices are sorted ascending in place before encoding. The header is followed by the six
-/// upsert columns written by [`write_point_columns`], then a raw tail of removed ids.
-///
-/// Wire format:
-/// - Header (49 bytes): `version u8 = 2` | `upsert_count u32` | `removed_count u32`
-///   | `base_lat f64` | `base_lng f64` | `lat_scale f64` | `lng_scale f64` | `base_time i64`
-/// - Upsert columns (N each, the [`write_point_columns`] layout):
-///   `id [u8;16]` | `lat_off i16` | `lng_off i16` | `score i32` | `pub_delta u32` | `flags u8`
-/// - Removed-ids tail: `removed_count` × 16-byte UUIDs, sorted ascending.
-pub fn encode_points_delta(
-    upserts: &mut [NearPoint],
-    removed_ids: &mut [Uuid],
-    base_lat: f64,
-    base_lng: f64,
-    snapshot_at: DateTime<Utc>,
-) -> Vec<u8> {
-    upserts.sort_unstable_by_key(|r| r.id);
-    removed_ids.sort_unstable();
-
-    let n = upserts.len();
-    let m = removed_ids.len();
-    let (lat_scale, lng_scale) = geo::scales_for(READABLE_RADIUS_M, base_lat);
-    let base_time = snapshot_at.timestamp();
-
-    // Header: 1 + 4 + 4 + 8 + 8 + 8 + 8 + 8 = 49 bytes
-    // Upsert columns: N * 29 bytes; removed tail: M * 16 bytes
-    let capacity = 49 + n * 29 + m * 16;
-    let mut w = ColumnWriter::with_capacity(capacity);
-
-    // Header
-    w.write_u8(2); // version — distinct from the other payload versions so formats can't be confused
-    w.write_u32(n as u32);
-    w.write_u32(m as u32);
-    w.write_f64(base_lat);
-    w.write_f64(base_lng);
-    w.write_f64(lat_scale);
-    w.write_f64(lng_scale);
-    w.write_i64(base_time);
-
-    write_point_columns(&mut w, upserts, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
-
-    // Removed-ids tail
-    for id in removed_ids.iter() {
-        w.write_id(id.as_bytes());
-    }
-
-    w.finish()
-}
-
 /// Encodes score-only updates for `/posts/points/stats` (version 3).
 ///
 /// Rows are sorted ascending by `id` in place before encoding. Stats carry no position, so the
@@ -159,7 +107,7 @@ pub fn encode_points_stats(stats: &mut [PointStats], snapshot_at: DateTime<Utc>)
     let mut w = ColumnWriter::with_capacity(capacity);
 
     // Header
-    w.write_u8(3); // version — distinct from encode_points_delta (2) so formats can't be confused
+    w.write_u8(3); // version — distinct from the other payload versions so formats can't be confused
     w.write_u32(n as u32);
     w.write_i64(base_time);
 
@@ -223,7 +171,7 @@ fn encode_far_cells(mut cells: Vec<FarCell>) -> (u32, Vec<u8>) {
 /// [`crate::codec::container`]).
 ///
 /// `near` is sorted ascending by id in place, then written via [`write_point_columns`] — the shared
-/// column writer that keeps the near layout identical to the [`encode_points_delta`] payload. `far`
+/// column writer that keeps the near layout identical to the [`encode_map_delta`] payload. `far`
 /// is the full discovery grid (sent once on the `inner == 0` call); later `inner > 0` expansion
 /// calls pass `None` and the payload carries the near band only — the client owns masking the
 /// near/far seam itself.
@@ -388,74 +336,6 @@ mod tests {
         assert_eq!((g >> 1) & 0b1, 1);
         assert_eq!((g >> 2) & 0b11, 2);
         assert_eq!((g >> 4) & 0b11, 2);
-    }
-
-    /// Verifies the delta payload: header is version 2 with both counts, upsert columns are
-    /// id-sorted and identical in layout to the shared write_point_columns output, removed-ids
-    /// tail follows immediately.
-    #[test]
-    fn encode_points_delta_round_trips() {
-        use crate::codec::columns::ColumnReader;
-        use chrono::TimeZone;
-        use uuid::uuid;
-
-        let base_lat = 51.5074f64;
-        let base_lng = -0.1278f64;
-        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
-
-        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
-        let id_b = uuid!("00000000-0000-0000-0000-000000000002");
-        let id_removed = uuid!("00000000-0000-0000-0000-000000000099");
-
-        let published_100s_ago = snapshot_at - chrono::Duration::seconds(100);
-        let published_200s_ago = snapshot_at - chrono::Duration::seconds(200);
-
-        // Deliberately out of id order to verify the sort.
-        let mut upserts = vec![
-            NearPoint { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: published_200s_ago, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
-            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: published_100s_ago, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
-        ];
-        let mut removed = vec![id_removed];
-
-        let buf = encode_points_delta(&mut upserts, &mut removed, base_lat, base_lng, snapshot_at);
-
-        // 49 header + 2*29 upserts + 1*16 removed = 49 + 58 + 16 = 123
-        assert_eq!(buf.len(), 123, "unexpected encoded size");
-
-        let mut r = ColumnReader::new(&buf);
-
-        // Header
-        assert_eq!(r.read_u8(), 2, "version");
-        assert_eq!(r.read_u32(), 2, "upsert_count");
-        assert_eq!(r.read_u32(), 1, "removed_count");
-        assert!((r.read_f64() - base_lat).abs() < 1e-15, "base_lat");
-        assert!((r.read_f64() - base_lng).abs() < 1e-15, "base_lng");
-        let _lat_scale = r.read_f64();
-        let _lng_scale = r.read_f64();
-        assert_eq!(r.read_i64(), snapshot_at.timestamp(), "base_time");
-
-        // id column — sorted order a, b
-        assert_eq!(r.read_id(), *id_a.as_bytes());
-        assert_eq!(r.read_id(), *id_b.as_bytes());
-
-        // lat_off, lng_off (two each — just consume)
-        r.read_i16(); r.read_i16(); // lat_off a, b
-        r.read_i16(); r.read_i16(); // lng_off a, b
-
-        // score column
-        assert_eq!(r.read_i32(), 1); // id_a
-        assert_eq!(r.read_i32(), 2); // id_b
-
-        // pub_delta column
-        assert_eq!(r.read_u32(), 100); // id_a
-        assert_eq!(r.read_u32(), 200); // id_b
-
-        // flags column (two bytes — just consume)
-        r.read_u8(); r.read_u8();
-
-        // Removed-ids tail
-        assert_eq!(r.read_id(), *id_removed.as_bytes());
-        assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 
     /// Verifies the stats payload: version-3 header (count + base_time only, no coords), then
