@@ -15,7 +15,8 @@ use crate::{
 use super::{
     db::{
         apply_vote, delete_post, edit_post, fetch_friend_ids, get_discovery_changed,
-        get_map_far, get_map_near, get_my_deleted_posts, get_my_drafts, get_my_posts,
+        get_map_far, get_map_far_delta, get_map_near, get_map_near_delta,
+        get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_images_by_ids, get_post_points_delta,
         get_post_points_stats, get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
@@ -25,12 +26,12 @@ use super::{
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         EditPostRequest, GetPostQuery,
-        MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
+        MapDeltaQuery, MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
         PointsChangedQuery, PointsStatsQuery,
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_points_delta, encode_points_stats, FarCell},
+    points_codec::{encode_map, encode_map_delta, encode_points_delta, encode_points_stats, FarCell},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -41,6 +42,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
         .routes(routes!(map))
+        .routes(routes!(map_delta))
         .routes(routes!(posts_by_ids))
         .routes(routes!(point_images))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
@@ -601,5 +603,61 @@ async fn map(
     };
 
     let bytes = encode_map(params.lat, params.lng, snapshot_at, &mut near, far);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+/// Unified map-state delta: near-point and far-cell changes since the client's last snapshot,
+/// encoded as a tagged-section binary payload (version 5) — see [`encode_map_delta`]. Open to guests.
+///
+/// A refresh is a banded sweep. The first call (`inner == 0`) carries the movement removals plus the
+/// far reconciliation (`FAR_CELLS` + `REMOVED_CELLS`); mid-sweep band calls carry near additions
+/// only; the anchor call (`outer` at the readable radius) carries the content upserts and tombstones.
+/// Filtering is parked, matching `/map`. The client keeps the first call's `base_time` as its next
+/// `since`.
+#[utoipa::path(
+    get,
+    path = "/map/delta",
+    tag = "Posts",
+    params(MapDeltaQuery),
+    responses(
+        (status = 200, description = "Near + far delta (binary)", content_type = "application/octet-stream"),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Malformed or expired token"),
+    )
+)]
+async fn map_delta(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(params): Query<MapDeltaQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    validate_coords(params.prev_lat, params.prev_lng)?;
+    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let inner = params.inner.unwrap_or(0.0);
+    if inner < 0.0 || inner >= outer {
+        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+    }
+
+    // One friend prefetch shared by both layers.
+    let friends = fetch_friend_ids(&state.pool, caller).await?;
+
+    let (mut upserts, mut removed, snapshot_at) = get_map_near_delta(
+        &state.pool, params.lat, params.lng, params.prev_lat, params.prev_lng,
+        inner, outer, params.since, caller, &friends,
+    ).await?;
+
+    // Far reconciliation rides the first (inner == 0) call only.
+    let (far, removed_cells) = if inner == 0.0 {
+        let (cells, removed_cells) = get_map_far_delta(
+            &state.pool, params.lat, params.lng, params.prev_lat, params.prev_lng, params.since, &friends,
+        ).await?;
+        (Some(cells), Some(removed_cells))
+    } else {
+        (None, None)
+    };
+
+    let bytes = encode_map_delta(
+        params.lat, params.lng, snapshot_at, &mut upserts, removed.as_deref_mut(), far, removed_cells,
+    );
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }

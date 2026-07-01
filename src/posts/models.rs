@@ -280,3 +280,19 @@ pub struct MapQuery {
     /// Outer radius (m) of the requested near band; clamped to the readable radius (the default).
     pub outer: Option<f64>,
 }
+
+/// Query params for the unified `/map/delta` endpoint (movement + content delta).
+#[derive(Deserialize, IntoParams)]
+pub struct MapDeltaQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub prev_lat: f64,
+    pub prev_lng: f64,
+    pub since: DateTime<Utc>,
+    /// Inner radius (m) of the requested near band; 0 (default) is the first call — it also carries
+    /// the movement removals and the far reconciliation (`FAR_CELLS` + `REMOVED_CELLS`).
+    pub inner: Option<f64>,
+    /// Outer radius (m) of the requested near band; clamped to the readable radius (the default).
+    /// The anchor call (outer at the readable radius) carries the content upserts and tombstones.
+    pub outer: Option<f64>,
+}
