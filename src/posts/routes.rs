@@ -548,7 +548,7 @@ async fn points_stats(
 ///
 /// Filtering (`from`/`to`/months`/`friends_only`) is deliberately out of scope here — the near
 /// query always runs with an empty filter and `friends_only=false`, and the far aggregation is
-/// always unfiltered; see `docs/map_endpoint.md`.
+/// always unfiltered.
 ///
 /// `inner == 0` (the initial call) fetches and sends the full far grid — the plain `MAP_FAR_RADIUS_M`
 /// covering, with no server-side dedup against the near disc. `inner > 0` (an expansion call) sends
@@ -577,8 +577,8 @@ async fn map(
     }
 
     // One friend prefetch shared across both layers — get_map_near and get_map_far each take the
-    // id list instead of re-deriving it from the caller. Filtering is parked (see
-    // docs/map_endpoint.md): the near query and far aggregation are always unfiltered.
+    // id list instead of re-deriving it from the caller. Filtering is parked: the near query and
+    // far aggregation are always unfiltered.
     let friends = fetch_friend_ids(&state.pool, caller).await?;
 
     let (mut near, snapshot_at) = get_map_near(

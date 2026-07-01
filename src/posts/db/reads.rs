@@ -473,14 +473,13 @@ pub struct FarCellAgg {
 
 /// Far-layer **heat** — how lively a cell is *right now*. Placeholder: recent (last-7-day) post
 /// count, log-scaled to a `u8`. Edit *this* function when tuning heat (time-decay, unique-user
-/// weighting) — tracked in `docs/map_endpoint.md`.
+/// weighting).
 fn heat(recent_posts: i64) -> u8 {
     log_bucket(recent_posts)
 }
 
 /// Far-layer **patina** — a cell's accumulated, age-agnostic *presence*. Placeholder: all-time post
-/// count, log-scaled to a `u8`. Edit *this* function when tuning patina (unique-user weighting) —
-/// tracked in `docs/map_endpoint.md`.
+/// count, log-scaled to a `u8`. Edit *this* function when tuning patina (unique-user weighting).
 fn patina(total_posts: i64) -> u8 {
     log_bucket(total_posts)
 }
