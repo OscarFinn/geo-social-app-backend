@@ -21,7 +21,7 @@ use super::{
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
-    geo::lat_lng_to_cells,
+    geo::{cell_id_to_u64, lat_lng_to_cells},
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         EditPostRequest, GetPostQuery,
@@ -585,13 +585,6 @@ async fn map(
         &state.pool, params.lat, params.lng, inner, outer, caller, &friends,
     ).await?;
 
-    let cell_id = |s: &str| -> Result<u64, AppError> {
-        Ok(u64::from(
-            s.parse::<h3o::CellIndex>()
-                .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid H3 cell '{s}'")))?,
-        ))
-    };
-
     let far = if inner == 0.0 {
         let far_cell_strs = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
 
@@ -599,7 +592,7 @@ async fn map(
         let cells = by_cell
             .into_iter()
             .map(|(cell, agg)| {
-                Ok(FarCell { cell_id: cell_id(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
+                Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
             })
             .collect::<Result<Vec<_>, AppError>>()?;
         Some(cells)

@@ -8,11 +8,11 @@ use super::{
     push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
     push_post_select, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
-    DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
+    DISCOVERY_RADIUS_M, MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
 use std::collections::HashMap;
-use super::super::geo::lat_lng_to_cells;
-use super::super::points_codec::NearPoint;
+use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
+use super::super::points_codec::{FarCell, NearPoint};
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage,
     PostStats,
@@ -302,11 +302,14 @@ fn push_near_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, frien
     qb.push(" FROM posts p WHERE ");
 }
 
-fn push_prev_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, prev_lat: f64, prev_lng: f64) {
+/// A bare `ST_DWithin(post, point, NEAR_RADIUS)` fragment — "is the post inside the near-zone disc
+/// around `(lat, lng)`". No leading `AND`, so callers compose it after `WHERE`/`AND`/`NOT`
+/// themselves. Position-agnostic: the movement delta calls it for both the prev and new positions.
+fn push_within_near(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64) {
     qb.push(" ST_DWithin(p.location::geography, ST_SetSRID(ST_MakePoint(");
-    qb.push_bind(prev_lng);
+    qb.push_bind(lng);
     qb.push(", ");
-    qb.push_bind(prev_lat);
+    qb.push_bind(lat);
     qb.push(format!("), 4326)::geography, {})", READABLE_RADIUS_M));
 }
 
@@ -389,7 +392,7 @@ pub async fn get_post_points_delta(
     push_readable_predicate_arr(&mut spatial_qb, caller, &friends);
     push_annulus(&mut spatial_qb, lat, lng, inner, outer);
     spatial_qb.push(" AND NOT");
-    push_prev_dwithin(&mut spatial_qb, prev_lat, prev_lng);
+    push_within_near(&mut spatial_qb, prev_lat, prev_lng);
     push_filter_conditions(&mut spatial_qb, filter);
     if friends_only {
         push_friends_only_filter_arr(&mut spatial_qb, &friends);
@@ -417,7 +420,7 @@ pub async fn get_post_points_delta(
 
         // Tombstone query: was in prev disc, changed since `since`, no longer readable or in new disc.
         let mut tomb_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
-        push_prev_dwithin(&mut tomb_qb, prev_lat, prev_lng);
+        push_within_near(&mut tomb_qb, prev_lat, prev_lng);
         tomb_qb.push(" AND p.access_at > ").push_bind(since);
         tomb_qb.push(" AND NOT (");
         push_readable_predicate_arr(&mut tomb_qb, caller, &friends);
@@ -429,6 +432,98 @@ pub async fn get_post_points_delta(
     }
 
     Ok((upserts, removed_ids, snapshot_at))
+}
+
+/// Near-layer delta for `/map/delta` under the two-anchor model. Returns the `NEAR_POINTS` upserts,
+/// an optional `REMOVED_POINTS` set, and the snapshot the client echoes as its next `since`.
+///
+/// - `NEAR_POINTS` (every call): readable posts newly in the `(inner, outer]` band — in the band but
+///   not in the prev disc. On an anchor call (`outer >= READABLE_RADIUS_M`) the full-disc content
+///   upserts (posts whose `access_at` moved since `since`) are merged in and deduped.
+/// - Removals are authoritative only on the **first** call (`inner == 0`, movement removals — posts
+///   in the prev disc but not the new disc) and the **anchor** call (content tombstones — posts in
+///   the prev disc, changed since `since`, no longer readable/in the new disc). A mid-sweep band call
+///   returns `None` so the client can't mistake an absent removal set for "nothing removed".
+///
+/// `/map` parks filtering, so this carries no `PostFilter`/`friends_only`; friendship resolves via
+/// the prefetched `friends` list, shared with the far layer by the handler.
+pub async fn get_map_near_delta(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    prev_lat: f64,
+    prev_lng: f64,
+    inner: f64,
+    outer: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    caller: Caller,
+    friends: &[Uuid],
+) -> Result<(Vec<NearPoint>, Option<Vec<Uuid>>, chrono::DateTime<chrono::Utc>), AppError> {
+    let outer = outer.min(READABLE_RADIUS_M);
+    let inner = inner.max(0.0);
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let is_first = inner == 0.0;
+    let is_anchor = outer >= READABLE_RADIUS_M;
+
+    // Band adds: readable posts newly in the `(inner, outer]` band — in the band, not in the prev disc.
+    let mut spatial_qb = QueryBuilder::new("");
+    push_near_select(&mut spatial_qb, caller, friends);
+    push_readable_predicate_arr(&mut spatial_qb, caller, friends);
+    push_annulus(&mut spatial_qb, lat, lng, inner, outer);
+    spatial_qb.push(" AND NOT");
+    push_within_near(&mut spatial_qb, prev_lat, prev_lng);
+    let mut upserts: Vec<NearPoint> = spatial_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
+
+    if is_anchor {
+        // Content upserts: full new disc, readable posts whose access_at moved since `since`.
+        let mut temporal_qb = QueryBuilder::new("");
+        push_near_select(&mut temporal_qb, caller, friends);
+        push_readable_predicate_arr(&mut temporal_qb, caller, friends);
+        push_st_dwithin(&mut temporal_qb, lat, lng, READABLE_RADIUS_M);
+        temporal_qb.push(" AND p.access_at > ").push_bind(since);
+        let temporal: Vec<NearPoint> = temporal_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
+        upserts.extend(temporal);
+        upserts.sort_unstable_by_key(|r| r.id);
+        upserts.dedup_by_key(|r| r.id);
+    }
+
+    let removed = if is_first || is_anchor {
+        let mut ids: Vec<Uuid> = Vec::new();
+
+        if is_first {
+            // Movement removals: readable posts in the prev disc but not the new disc.
+            let mut mv_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE ");
+            push_readable_predicate_arr(&mut mv_qb, caller, friends);
+            mv_qb.push(" AND");
+            push_within_near(&mut mv_qb, prev_lat, prev_lng);
+            mv_qb.push(" AND NOT");
+            push_within_near(&mut mv_qb, lat, lng);
+            let mv: Vec<Uuid> = mv_qb.build().fetch_all(pool).await?.iter().map(|r| r.get("id")).collect();
+            ids.extend(mv);
+        }
+
+        if is_anchor {
+            // Content tombstones: in the prev disc, changed since `since`, no longer readable/in the new disc.
+            let mut tomb_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE");
+            push_within_near(&mut tomb_qb, prev_lat, prev_lng);
+            tomb_qb.push(" AND p.access_at > ").push_bind(since);
+            tomb_qb.push(" AND NOT (");
+            push_readable_predicate_arr(&mut tomb_qb, caller, friends);
+            push_st_dwithin(&mut tomb_qb, lat, lng, READABLE_RADIUS_M);
+            tomb_qb.push(")");
+            let tomb: Vec<Uuid> = tomb_qb.build().fetch_all(pool).await?.iter().map(|r| r.get("id")).collect();
+            ids.extend(tomb);
+        }
+
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    } else {
+        None
+    };
+
+    Ok((upserts, removed, snapshot_at))
 }
 
 /// Score changes for in-range readable posts since `since`. Pairs with the points feed:
@@ -557,6 +652,69 @@ pub async fn get_map_far(
         }
     }
     Ok(by_cell)
+}
+
+/// Far-layer delta for `/map/delta` — the set reconciliation between the prev and new far cover, run
+/// on the first (`inner == 0`) call only. Returns the `FAR_CELLS` to (re)load and the `REMOVED_CELLS`
+/// to drop.
+///
+/// - **entered** = cells newly in `MAP_FAR_RADIUS_M` cover (moved in); **exited** = cells that left
+///   it; **overlap** = cells in both; **changed_overlap** = overlap cells with any post touched since
+///   `since` (a cell appeared or emptied).
+/// - `FAR_CELLS` = the non-empty aggregation of `entered ∪ changed_overlap`.
+/// - `REMOVED_CELLS` = `exited`, plus `changed_overlap` cells that aggregate empty (emptied out).
+///   `entered`/`changed_overlap` are disjoint from `exited`, so nothing is double-counted.
+pub async fn get_map_far_delta(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    prev_lat: f64,
+    prev_lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    friends: &[Uuid],
+) -> Result<(Vec<FarCell>, Vec<u64>), AppError> {
+    let new_cells = lat_lng_to_cells(lat, lng, Resolution::Nine, MAP_FAR_RADIUS_M)?;
+    let prev_cells = lat_lng_to_cells(prev_lat, prev_lng, Resolution::Nine, MAP_FAR_RADIUS_M)?;
+    let new_set: std::collections::HashSet<&str> = new_cells.iter().map(String::as_str).collect();
+    let prev_set: std::collections::HashSet<&str> = prev_cells.iter().map(String::as_str).collect();
+
+    let entered: Vec<String> = new_cells.iter().filter(|c| !prev_set.contains(c.as_str())).cloned().collect();
+    let exited: Vec<String> = prev_cells.iter().filter(|c| !new_set.contains(c.as_str())).cloned().collect();
+    let overlap: Vec<String> = new_cells.iter().filter(|c| prev_set.contains(c.as_str())).cloned().collect();
+
+    // Overlap cells with any post touched since `since` — a cell that appeared or emptied.
+    let mut det_qb = QueryBuilder::new("SELECT DISTINCT p.h3_r9 FROM posts p WHERE p.h3_r9 = ANY(");
+    det_qb.push_bind(overlap.as_slice());
+    det_qb.push(") AND p.access_at > ");
+    det_qb.push_bind(since);
+    let changed_overlap: Vec<String> = det_qb.build().fetch_all(pool).await?
+        .iter().map(|r| r.get("h3_r9")).collect();
+
+    // Aggregate the cells that might now need loading: moved-in plus content-changed overlap.
+    let mut candidates: Vec<String> = entered;
+    candidates.extend(changed_overlap.iter().cloned());
+    let by_cell = get_map_far(pool, &candidates, friends).await?;
+
+    // REMOVED_CELLS: cells that left far range, plus changed-overlap cells that came back empty.
+    let mut removed: Vec<u64> = Vec::new();
+    for cell in &exited {
+        removed.push(cell_id_to_u64(cell)?);
+    }
+    for cell in &changed_overlap {
+        if !by_cell.contains_key(cell) {
+            removed.push(cell_id_to_u64(cell)?);
+        }
+    }
+
+    // FAR_CELLS: the non-empty aggregated candidates.
+    let far_cells: Vec<FarCell> = by_cell
+        .into_iter()
+        .map(|(cell, agg)| {
+            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+
+    Ok((far_cells, removed))
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {

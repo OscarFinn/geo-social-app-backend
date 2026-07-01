@@ -20,6 +20,15 @@ pub fn h3_cells(lat: f64, lng: f64) -> Result<String, AppError> {
     Ok(ll.to_cell(Resolution::Nine).to_string())
 }
 
+/// Parse an H3 cell-id string (as stored in `posts.h3_r9`) into its `u64` wire form. The ids come
+/// from our own [`lat_lng_to_cells`]/`h3_r9` column, so a parse failure is an internal invariant
+/// break, not bad user input.
+pub(crate) fn cell_id_to_u64(cell: &str) -> Result<u64, AppError> {
+    cell.parse::<CellIndex>()
+        .map(u64::from)
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid H3 cell '{cell}'")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
