@@ -13,6 +13,11 @@
 #                     lean on for time-parameterised far later) and checks the plan/index use.
 #   3. band sweep  — bands [0,150] [150,300] [300,420] [420,500]: near count (the far grid only
 #                     rides the first, inner=0 band), raw + gzipped payload, and time per band.
+#   4. movement leg — sweeps a move 0 → 1000 m (2× the near radius) and at each step compares a
+#                     single-shot /map/delta against a fresh /map at the moved-to position (both are
+#                     one refresh after moving), to find whether/where re-fetching the full /map
+#                     becomes cheaper than the delta — in wire bytes and in time. `since` is far-future
+#                     so the delta is pure movement (no content upserts/tombstones).
 #
 # Run against the dense bench dataset via the read-only clone harness, or directly against a dev
 # server with loadgen data — it never writes.
@@ -157,6 +162,45 @@ for band in "0 150" "150 300" "300 420" "420 500"; do
     "[$inner,$outer]" "$near" "$far" "$(human "$raw")" "$(human "$wire")" "$t"
 done
 } | tee "$OUT/band-sweep.txt" || true
+
+# ── 4. movement leg: /map/delta vs a fresh /map as the move grows ─────────────
+# Pinned to the uniform-density corridor (loadgen --corridor at CORRIDOR_LAT/LNG) so density is flat
+# along the path and the crossover isn't confounded by the anchor clusters' fall-off. Override the
+# centre with MOVE_LAT/MOVE_LNG. `prev` stays fixed at the origin for every row — each row is one
+# jump of distance d from that same origin, compared against one fresh /map at the destination.
+{
+echo ""
+echo "── movement leg: single-shot /map/delta vs a fresh /map at the moved-to position ──"
+echo "   (move 0 → 1000m = 2× near radius; prev fixed at origin; since far-future ⇒ pure movement; cheaper on gzipped wire)"
+MLAT="${MOVE_LAT:-51.8000}"; MLNG="${MOVE_LNG:--0.1000}"   # corridor origin — keep in sync with loadgen CORRIDOR_LAT/LNG
+echo "   centre: lat=$MLAT lng=$MLNG"
+SINCE="2100-01-01T00:00:00Z"
+lat_at()    { awk -v lat="$MLAT" -v d="$1" 'BEGIN { printf "%.7f", lat + d / 111320.0 }'; }
+full_url()  { echo "$BASE_URL/map?lat=$1&lng=$MLNG&inner=0&outer=500"; }
+delta_url() { echo "$BASE_URL/map/delta?lat=$1&lng=$MLNG&prev_lat=$MLAT&prev_lng=$MLNG&since=$SINCE&inner=0&outer=500"; }
+# near / far / removed-points / removed-cells counts of a payload, from its section table.
+counts_of() {
+  local near=0 far=0 rpts=0 rcells=0 tag count
+  while read -r tag count _len; do
+    case "$tag" in 1) near=$count;; 2) far=$count;; 4) rpts=$count;; 5) rcells=$count;; esac
+  done < <("${CURL[@]}" "$1" | parse_sections)
+  echo "$near $far $rpts $rcells"
+}
+printf "  %-6s | %-8s %-8s %-9s %-6s | %-8s %-9s %-6s | %s\n" \
+  "move" "Δnear+" "Δrem-pt" "Δ gz" "Δt" "full n" "full gz" "ft" "cheaper"
+for d in 0 100 200 300 400 500 600 700 800 900 1000; do
+  nlat="$(lat_at "$d")"
+  durl="$(delta_url "$nlat")"; furl="$(full_url "$nlat")"
+  "${CURL[@]}" -o /dev/null "$durl" >/dev/null 2>&1 || true            # warmup
+  read -r dt dwire < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$durl" || echo "0 0")
+  read -r ft fwire < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$furl" || echo "0 0")
+  read -r dnear _dfar drpts _drcells < <(counts_of "$durl")
+  read -r fnear _ _ _ < <(counts_of "$furl")
+  cheaper="$(awk -v d="$dwire" -v f="$fwire" 'BEGIN { print (d + 0 <= f + 0) ? "delta" : "FULL" }')"
+  printf "  %-6s | %-8s %-8s %-9s %-6s | %-8s %-9s %-6s | %s\n" \
+    "$d" "$dnear" "$drpts" "$(human "$dwire")" "${dt}s" "$fnear" "$(human "$fwire")" "${ft}s" "$cheaper"
+done
+} | tee "$OUT/movement-leg.txt" || true
 
 echo ""
 echo "✓ done → $OUT"
