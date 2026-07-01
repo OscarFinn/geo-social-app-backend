@@ -27,6 +27,10 @@ impl ColumnWriter {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
+    pub fn write_u64(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
     pub fn write_i16(&mut self, v: i16) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
@@ -45,6 +49,12 @@ impl ColumnWriter {
 
     /// Appends a 16-byte UUID (big-endian field order per [`uuid::Uuid::as_bytes`]).
     pub fn write_id(&mut self, bytes: &[u8; 16]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// Appends raw bytes verbatim — used to concatenate pre-encoded section bodies into a
+    /// tagged-section container (see [`crate::codec::container`]).
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
@@ -93,6 +103,10 @@ impl<'a> ColumnReader<'a> {
         u32::from_le_bytes(self.take(4).try_into().unwrap())
     }
 
+    pub fn read_u64(&mut self) -> u64 {
+        u64::from_le_bytes(self.take(8).try_into().unwrap())
+    }
+
     pub fn read_i16(&mut self) -> i16 {
         i16::from_le_bytes(self.take(2).try_into().unwrap())
     }
@@ -128,6 +142,7 @@ mod tests {
         let mut w = ColumnWriter::new();
         w.write_u8(0xAB);
         w.write_u32(123_456_789);
+        w.write_u64(0x0102_0304_0506_0708);
         w.write_i16(-31_000);
         w.write_i32(-99_999);
         w.write_i64(i64::MIN);
@@ -139,6 +154,7 @@ mod tests {
         let mut r = ColumnReader::new(&buf);
         assert_eq!(r.read_u8(), 0xAB);
         assert_eq!(r.read_u32(), 123_456_789);
+        assert_eq!(r.read_u64(), 0x0102_0304_0506_0708);
         assert_eq!(r.read_i16(), -31_000);
         assert_eq!(r.read_i32(), -99_999);
         assert_eq!(r.read_i64(), i64::MIN);
