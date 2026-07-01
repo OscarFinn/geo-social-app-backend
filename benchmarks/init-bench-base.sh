@@ -12,6 +12,8 @@
 # Usage: ./benchmarks/init-bench-base.sh [loadgen args...]
 #   Defaults to "--truncate". Pass the same args you used to build your dev DB to
 #   match its size, e.g. --truncate --users 10000 --posts 500000
+#   Add --corridor 200000 to include the uniform-density block that map-sweep.sh's
+#   movement leg runs against — without it that section has no data to sweep.
 set -euo pipefail
 
 set -a; [ -f .env.bench ] && . ./.env.bench; set +a
