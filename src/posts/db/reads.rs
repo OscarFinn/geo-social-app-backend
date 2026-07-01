@@ -12,7 +12,7 @@ use super::{
 };
 use std::collections::HashMap;
 use super::super::geo::lat_lng_to_cells;
-use super::super::points_codec::SkeletonRow;
+use super::super::points_codec::NearPoint;
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage, PostPoint,
     PostStats,
@@ -301,10 +301,10 @@ fn push_points_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     qb.push(" FROM posts p WHERE true");
 }
 
-/// Pushes the SkeletonRow SELECT columns and `FROM posts p WHERE ` opener. Used by
-/// `get_post_points_skeleton` and the spatial/temporal sub-queries inside
+/// Pushes the NearPoint SELECT columns and `FROM posts p WHERE ` opener. Used by
+/// `get_map_near` and the spatial/temporal sub-queries inside
 /// `get_post_points_delta` so the column list is the single source of truth.
-fn push_skeleton_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
+fn push_near_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
     qb.push(
         "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
                 p.upvotes - p.downvotes AS score, p.published_at, p.visibility, p.post_type, ",
@@ -349,7 +349,7 @@ pub async fn get_post_points_full(
 /// resolve friendship by array membership instead of a per-row subquery. `pub(crate)` so callers
 /// that need to share one prefetch across multiple queries (e.g. the `/map` handler, across its
 /// near and far layers) can fetch it themselves instead of going through
-/// [`get_post_points_skeleton`].
+/// [`get_map_near`].
 pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
     match caller {
         Caller::User(id) => Ok(
@@ -362,11 +362,12 @@ pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Ve
     }
 }
 
-/// Readable points for the binary `/posts/points` payload, optionally narrowed to the
-/// `(inner, outer]` metre band for radial-cursor chunking. `outer` is clamped to the readable
-/// radius — the geofence is absolute, so a client can't read past it by inflating `outer`. Same
-/// visibility rule as [`get_post_points_full`]; resolves friendship via a prefetched id list.
-pub async fn get_post_points_skeleton(
+/// Readable points for the `/map` near layer, optionally narrowed to the `(inner, outer]` metre
+/// band for radial-cursor chunking. `outer` is clamped to the readable radius — the geofence is
+/// absolute, so a client can't read past it by inflating `outer`. Same visibility rule as
+/// [`get_post_points_full`]; resolves friendship via the prefetched `friends` id list (shared with
+/// the far layer by the caller).
+pub async fn get_map_near(
     pool: &PgPool,
     lat: f64,
     lng: f64,
@@ -375,23 +376,23 @@ pub async fn get_post_points_skeleton(
     filter: &PostFilter,
     friends_only: bool,
     caller: Caller,
-) -> Result<(Vec<SkeletonRow>, chrono::DateTime<chrono::Utc>), AppError> {
+    friends: &[Uuid],
+) -> Result<(Vec<NearPoint>, chrono::DateTime<chrono::Utc>), AppError> {
     let outer = outer.min(READABLE_RADIUS_M);
     let inner = inner.max(0.0);
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let friends = fetch_friend_ids(pool, caller).await?;
 
     let mut qb = QueryBuilder::new("");
-    push_skeleton_select(&mut qb, caller, &friends);
-    push_readable_predicate_arr(&mut qb, caller, &friends);
+    push_near_select(&mut qb, caller, friends);
+    push_readable_predicate_arr(&mut qb, caller, friends);
     push_annulus(&mut qb, lat, lng, inner, outer);
     push_filter_conditions(&mut qb, filter);
     if friends_only {
-        push_friends_only_filter_arr(&mut qb, &friends);
+        push_friends_only_filter_arr(&mut qb, friends);
     }
 
-    let rows = qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
+    let rows = qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
     Ok((rows, snapshot_at))
 }
 
@@ -414,7 +415,7 @@ pub async fn get_post_points_delta(
     filter: &PostFilter,
     friends_only: bool,
     caller: Caller,
-) -> Result<(Vec<SkeletonRow>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
+) -> Result<(Vec<NearPoint>, Vec<Uuid>, chrono::DateTime<chrono::Utc>), AppError> {
     let outer = outer.min(READABLE_RADIUS_M);
     let inner = inner.max(0.0);
     let snapshot_at: chrono::DateTime<chrono::Utc> =
@@ -424,7 +425,7 @@ pub async fn get_post_points_delta(
 
     // Spatial membership query: posts newly in the `(inner, outer]` band that weren't in the prev disc.
     let mut spatial_qb = QueryBuilder::new("");
-    push_skeleton_select(&mut spatial_qb, caller, &friends);
+    push_near_select(&mut spatial_qb, caller, &friends);
     push_readable_predicate_arr(&mut spatial_qb, caller, &friends);
     push_annulus(&mut spatial_qb, lat, lng, inner, outer);
     spatial_qb.push(" AND NOT");
@@ -433,14 +434,14 @@ pub async fn get_post_points_delta(
     if friends_only {
         push_friends_only_filter_arr(&mut spatial_qb, &friends);
     }
-    let mut upserts: Vec<SkeletonRow> = spatial_qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
+    let mut upserts: Vec<NearPoint> = spatial_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
 
     let mut removed_ids: Vec<Uuid> = Vec::new();
 
     if is_anchor {
         // Temporal content query: full disc, readable posts whose access_at changed since `since`.
         let mut temporal_qb = QueryBuilder::new("");
-        push_skeleton_select(&mut temporal_qb, caller, &friends);
+        push_near_select(&mut temporal_qb, caller, &friends);
         push_readable_predicate_arr(&mut temporal_qb, caller, &friends);
         push_st_dwithin(&mut temporal_qb, lat, lng, READABLE_RADIUS_M);
         temporal_qb.push(" AND p.access_at > ").push_bind(since);
@@ -448,7 +449,7 @@ pub async fn get_post_points_delta(
         if friends_only {
             push_friends_only_filter_arr(&mut temporal_qb, &friends);
         }
-        let temporal: Vec<SkeletonRow> = temporal_qb.build_query_as::<SkeletonRow>().fetch_all(pool).await?;
+        let temporal: Vec<NearPoint> = temporal_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
 
         upserts.extend(temporal);
         upserts.sort_unstable_by_key(|r| r.id);
@@ -501,7 +502,7 @@ pub async fn get_post_points_stats(
 
 // ── Map far layer ─────────────────────────────────────────────────────────────
 
-/// One far cell's aggregated signals, as returned by [`get_map_far_cells`] (before the cell id is
+/// One far cell's aggregated signals, as returned by [`get_map_far`] (before the cell id is
 /// resolved to its `u64` wire form).
 #[derive(Default)]
 pub struct FarCellAgg {
@@ -539,21 +540,22 @@ fn log_bucket(n: i64) -> u8 {
 ///   all-time (`patina`) and last-7-days (`heat`) — restricted to `cells` directly in SQL so it
 ///   can use a covering index and stay index-only.
 /// - **Friend signal**: which friends have posted where (public or friends-tier, never private),
-///   for the tap-to-see-friends list. This one is driven from the caller's friend set instead —
-///   deliberately **not** filtered by the cell array in SQL. Binding a ~1000-cell array forces the
-///   planner to rebuild that bitmap once per friend, which is the same query-plan trap the
-///   discovery endpoint hit; fetching the friends' (small) post set unfiltered and dropping
-///   out-of-cell-set rows in the Rust merge avoids it. A guest has no friends, so this half is
-///   empty and only the public heat/patina shows.
+///   for the tap-to-see-friends list. Driven from the prefetched `friends` id list (shared with the
+///   near layer by the caller) instead of the cell array — deliberately **not** filtered by the cell
+///   array in SQL. Binding a ~1000-cell array forces the planner to rebuild that bitmap once per
+///   friend, which is the same query-plan trap the discovery endpoint hit; fetching the friends'
+///   (small) post set unfiltered and dropping out-of-cell-set rows in the Rust merge avoids it. An
+///   empty `friends` list (a guest, or a user with no friends) yields no friend rows, so this half
+///   is empty and only the public heat/patina shows.
 ///
 /// No `PostFilter` here — `/map` filtering (from/to/months/friends_only) is deliberately parked
 /// for a later design pass; this aggregation is always unfiltered.
 ///
 /// Returns only non-empty cells, keyed by cell string, each mapped to a [`FarCellAgg`].
-pub async fn get_map_far_cells(
+pub async fn get_map_far(
     pool: &PgPool,
     cells: &[String],
-    caller: Caller,
+    friends: &[Uuid],
 ) -> Result<HashMap<String, FarCellAgg>, AppError> {
     if cells.is_empty() {
         return Ok(HashMap::new());
@@ -570,18 +572,14 @@ pub async fn get_map_far_cells(
     pub_qb.push(" GROUP BY p.h3_r9");
     let public: Vec<(String, i64, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
 
-    let friends: Vec<(String, Uuid)> = match caller {
-        Caller::User(id) => {
-            let mut fr_qb = QueryBuilder::new(
-                "SELECT p.h3_r9, p.user_id FROM posts p
-                 WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = ",
-            );
-            fr_qb.push_bind(id);
-            fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
-            fr_qb.build_query_as().fetch_all(pool).await?
-        }
-        Caller::Guest => Vec::new(),
-    };
+    // Friend posts by cell, from the prefetched id list. An empty `friends` slice yields
+    // `= ANY('{}')`, which matches no rows — the correct empty overlay for a guest.
+    let mut fr_qb = QueryBuilder::new(
+        "SELECT p.h3_r9, p.user_id FROM posts p WHERE p.user_id = ANY(",
+    );
+    fr_qb.push_bind(friends);
+    fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
+    let friend_posts: Vec<(String, Uuid)> = fr_qb.build_query_as().fetch_all(pool).await?;
 
     // Merge on the union of cells: a cell shows if it has public activity or a friend post.
     let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
@@ -591,7 +589,7 @@ pub async fn get_map_far_cells(
         entry.heat = heat(recent);
         entry.patina = patina(total);
     }
-    for (cell, user_id) in friends {
+    for (cell, user_id) in friend_posts {
         if cell_set.contains(cell.as_str()) {
             let entry = by_cell.entry(cell).or_default();
             if !entry.friend_ids.contains(&user_id) {

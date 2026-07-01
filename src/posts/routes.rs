@@ -14,10 +14,10 @@ use crate::{
 };
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, get_discovery_changed,
-        get_map_far_cells, get_my_deleted_posts, get_my_drafts, get_my_posts,
+        apply_vote, delete_post, edit_post, fetch_friend_ids, get_discovery_changed,
+        get_map_far, get_map_near, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_images_by_ids, get_post_points_delta,
-        get_post_points_skeleton, get_post_points_stats, get_post_stats, get_posts_by_ids,
+        get_post_points_stats, get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
@@ -580,11 +580,12 @@ async fn map(
     // friends-only, for both the near query and the far aggregation below.
     let empty_filter = PostFilter { from: None, to: None, months: None };
 
-    // Near and far each fetch friends separately for now (get_post_points_skeleton and
-    // get_map_far_cells both prefetch independently) — unify into one fetch when /map/delta
-    // lands and the two layers share a single handler-level friend prefetch.
-    let (mut near, snapshot_at) = get_post_points_skeleton(
-        &state.pool, params.lat, params.lng, inner, outer, &empty_filter, false, caller,
+    // One friend prefetch shared across both layers — get_map_near and get_map_far each take the
+    // id list instead of re-deriving it from the caller.
+    let friends = fetch_friend_ids(&state.pool, caller).await?;
+
+    let (mut near, snapshot_at) = get_map_near(
+        &state.pool, params.lat, params.lng, inner, outer, &empty_filter, false, caller, &friends,
     ).await?;
 
     let cell_id = |s: &str| -> Result<u64, AppError> {
@@ -597,7 +598,7 @@ async fn map(
     let far = if inner == 0.0 {
         let far_cell_strs = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
 
-        let by_cell = get_map_far_cells(&state.pool, &far_cell_strs, caller).await?;
+        let by_cell = get_map_far(&state.pool, &far_cell_strs, &friends).await?;
         let cells = by_cell
             .into_iter()
             .map(|(cell, agg)| {

@@ -15,7 +15,7 @@ use super::{db::READABLE_RADIUS_M, models::{PointStats, PostType, Visibility}};
 /// A readable point fetched for the binary points payload. Omits `user_id`, which must not reach
 /// the client; the four flag fields are packed into one byte by [`pack_flags`].
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct SkeletonRow {
+pub struct NearPoint {
     pub id: Uuid,
     pub lat: f64,
     pub lng: f64,
@@ -29,7 +29,7 @@ pub struct SkeletonRow {
 
 /// Packs the flags byte: `bit0` is_friend, `bit1` is_own, `bits2-3` visibility, `bits4-5`
 /// post_type. Two bits each for the enums, which both have three variants.
-pub fn pack_flags(row: &SkeletonRow) -> u8 {
+pub fn pack_flags(row: &NearPoint) -> u8 {
     let mut f = 0u8;
     if row.is_friend {
         f |= 1 << 0;
@@ -57,7 +57,7 @@ pub fn pack_flags(row: &SkeletonRow) -> u8 {
 /// point column layout is guaranteed identical across those payloads.
 fn write_point_columns(
     w: &mut ColumnWriter,
-    rows: &[SkeletonRow],
+    rows: &[NearPoint],
     base_lat: f64,
     base_lng: f64,
     lat_scale: f64,
@@ -96,7 +96,7 @@ fn write_point_columns(
 ///   `id [u8;16]` | `lat_off i16` | `lng_off i16` | `score i32` | `pub_delta u32` | `flags u8`
 /// - Removed-ids tail: `removed_count` × 16-byte UUIDs, sorted ascending.
 pub fn encode_points_delta(
-    upserts: &mut [SkeletonRow],
+    upserts: &mut [NearPoint],
     removed_ids: &mut [Uuid],
     base_lat: f64,
     base_lng: f64,
@@ -235,7 +235,7 @@ pub fn encode_map(
     base_lat: f64,
     base_lng: f64,
     snapshot_at: DateTime<Utc>,
-    near: &mut [SkeletonRow],
+    near: &mut [NearPoint],
     far: Option<Vec<FarCell>>,
 ) -> Vec<u8> {
     near.sort_unstable_by_key(|r| r.id);
@@ -275,8 +275,8 @@ pub fn encode_map(
 mod tests {
     use super::*;
 
-    fn row(visibility: Visibility, post_type: PostType, is_friend: bool, is_own: bool) -> SkeletonRow {
-        SkeletonRow {
+    fn row(visibility: Visibility, post_type: PostType, is_friend: bool, is_own: bool) -> NearPoint {
+        NearPoint {
             id: Uuid::nil(),
             lat: 0.0,
             lng: 0.0,
@@ -326,8 +326,8 @@ mod tests {
 
         // Deliberately out of id order to verify the sort.
         let mut upserts = vec![
-            SkeletonRow { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: published_200s_ago, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
-            SkeletonRow { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: published_100s_ago, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
+            NearPoint { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: published_200s_ago, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
+            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: published_100s_ago, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
         ];
         let mut removed = vec![id_removed];
 
@@ -435,8 +435,8 @@ mod tests {
         let id_a = uuid!("00000000-0000-0000-0000-000000000001");
         let id_b = uuid!("00000000-0000-0000-0000-000000000002");
         let mut near = vec![
-            SkeletonRow { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: snapshot_at, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
-            SkeletonRow { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
+            NearPoint { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: snapshot_at, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
+            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
         ];
 
         let friend_1 = uuid!("00000000-0000-0000-0000-0000000000f1");
