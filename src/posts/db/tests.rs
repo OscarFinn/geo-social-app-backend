@@ -964,6 +964,47 @@ async fn map_near_delta_single_shot_merges_movement_and_content(pool: PgPool) {
     assert!(removed.contains(&gone), "content tombstone present");
 }
 
+#[sqlx::test]
+async fn map_near_delta_vote_is_not_a_content_change(pool: PgPool) {
+    let user = seed_user(&pool).await;
+    let post = insert_post(&pool, user, "voted", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post).await;
+    // A vote bumps engagement_at, not access_at — so it must not surface in the near delta.
+    apply_vote(&pool, post, user, "up").await.unwrap();
+    let friends = fetch_friend_ids(&pool, Caller::User(user)).await.unwrap();
+    let (upserts, removed, _) = get_map_near_delta(&pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), Caller::User(user), &friends).await.unwrap();
+    assert!(!upserts.iter().any(|p| p.id == post), "a vote is not a content upsert");
+    assert!(!removed.unwrap_or_default().contains(&post), "a vote is not a removal");
+}
+
+#[sqlx::test]
+async fn map_near_delta_visibility_change_is_a_tombstone(pool: PgPool) {
+    let author = seed_user_named(&pool, "author").await;
+    let caller = seed_user_named(&pool, "caller").await;
+    let post = insert_post(&pool, author, "was public", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    backdate_access_at(&pool, post).await;
+    // Author makes it private — the caller can no longer read it, so it tombstones.
+    edit_post(&pool, post, author, &EditPostRequest { body: None, visibility: Some(Visibility::Private) }).await.unwrap();
+    let friends = fetch_friend_ids(&pool, Caller::User(caller)).await.unwrap();
+    let (upserts, removed, _) = get_map_near_delta(&pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), Caller::User(caller), &friends).await.unwrap();
+    let removed = removed.expect("anchor call carries removals");
+    assert!(removed.contains(&post), "a now-hidden post is tombstoned");
+    assert!(!upserts.iter().any(|p| p.id == post));
+}
+
+#[sqlx::test]
+async fn map_near_delta_restore_is_an_upsert(pool: PgPool) {
+    let user = seed_user(&pool).await;
+    let post = insert_post(&pool, user, "back", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
+    soft_delete_post(&pool, post, user).await.unwrap();
+    backdate_access_at(&pool, post).await;
+    restore_post(&pool, post, user).await.unwrap();
+    let friends = fetch_friend_ids(&pool, Caller::User(user)).await.unwrap();
+    let (upserts, removed, _) = get_map_near_delta(&pool, LAT, LNG, LAT, LNG, 0.0, READABLE_RADIUS_M, ts(PAST), Caller::User(user), &friends).await.unwrap();
+    assert!(upserts.iter().any(|p| p.id == post), "a restored post is a content upsert");
+    assert!(!removed.unwrap_or_default().contains(&post));
+}
+
 // ── /map/delta far layer (get_map_far_delta) ──────────────────────────────
 
 #[sqlx::test]
