@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# /map sweep — profiles the unified full-load endpoint (near points + far cells/erosion,
+# /map sweep — profiles the unified full-load endpoint (near points + far cells,
 # version-4 tagged-section binary). Read-only: no data is mutated. Saved under
 # results/map-sweep-<stamp>/:
 #
@@ -11,9 +11,8 @@
 #   2. far cost    — EXPLAIN (ANALYZE, BUFFERS) of the far heat/patina aggregation over the
 #                     500–1500 m ring cells: isolates the server-side far compute (the query we'll
 #                     lean on for time-parameterised far later) and checks the plan/index use.
-#   3. band sweep  — bands [0,150] [150,300] [300,420] [420,500]: near count, far count (only the
-#                     inner=0 band carries FAR_CELLS), erode-cell count, raw + gzipped payload, and
-#                     time per band — the fog-clearing erosion cost as the near frontier advances.
+#   3. band sweep  — bands [0,150] [150,300] [300,420] [420,500]: near count (the far grid only
+#                     rides the first, inner=0 band), raw + gzipped payload, and time per band.
 #
 # Run against the dense bench dataset via the read-only clone harness, or directly against a dev
 # server with loadgen data — it never writes.
@@ -87,7 +86,7 @@ parse_sections() {
     }
   '
 }
-section_name() { case "$1" in 1) echo "NEAR_POINTS";; 2) echo "FAR_CELLS";; 3) echo "ERODE_CELLS";; *) echo "tag$1";; esac; }
+section_name() { case "$1" in 1) echo "NEAR_POINTS";; 2) echo "FAR_CELLS";; *) echo "tag$1";; esac; }
 
 # Disc predicate helper for the ring EXPLAIN.
 dwithin() { echo "ST_DWithin(location::geography, ST_SetSRID(ST_MakePoint($LNG,$LAT),4326)::geography, $1)"; }
@@ -138,24 +137,24 @@ else
 fi
 } | tee "$OUT/far-cost.txt" || true
 
-# ── 3. band sweep: near / far / erode per band ────────────────────────────────
+# ── 3. band sweep: near / far per band ────────────────────────────────────────
 {
 echo ""
-echo "── band sweep: per band — near count, far count (inner=0 only), erode count, payload ──"
-printf "  %-12s %-7s %-6s %-7s %-9s %-9s %s\n" "band(m)" "near" "far" "erode" "raw" "gzipped" "time"
+echo "── band sweep: per band — near count, far count (inner=0 only), payload ──"
+printf "  %-12s %-7s %-6s %-9s %-9s %s\n" "band(m)" "near" "far" "raw" "gzipped" "time"
 for band in "0 150" "150 300" "300 420" "420 500"; do
   read -r inner outer <<< "$band"
   url="$(map_url "$inner" "$outer")"
   "${CURL[@]}" -o /dev/null "$url" >/dev/null 2>&1 || true          # warmup
   read -r t wire < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "0 0")
   raw="$(raw_bytes "$url")"
-  near=0; far=0; erode=0
+  near=0; far=0
   # Pipe curl → parse_sections directly (no bash variable) so NUL bytes survive.
   while read -r tag count _len; do
-    case "$tag" in 1) near="$count" ;; 2) far="$count" ;; 3) erode="$count" ;; esac
+    case "$tag" in 1) near="$count" ;; 2) far="$count" ;; esac
   done < <("${CURL[@]}" "$url" | parse_sections)
-  printf "  %-12s %-7s %-6s %-7s %-9s %-9s %ss\n" \
-    "[$inner,$outer]" "$near" "$far" "$erode" "$(human "$raw")" "$(human "$wire")" "$t"
+  printf "  %-12s %-7s %-6s %-9s %-9s %ss\n" \
+    "[$inner,$outer]" "$near" "$far" "$(human "$raw")" "$(human "$wire")" "$t"
 done
 } | tee "$OUT/band-sweep.txt" || true
 

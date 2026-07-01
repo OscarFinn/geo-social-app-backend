@@ -2,7 +2,7 @@
 //!
 //! A payload is a fixed header (written by the caller) followed by a section count, a section
 //! table, and the section bodies. Each section is one self-describing layer — near points, far
-//! cells, erosions, removals. The table's `byte_len` lets a reader skip a section it doesn't want;
+//! cells, removals. The table's `byte_len` lets a reader skip a section it doesn't want;
 //! the `tag` identifies which layer it is. Section bodies are ordinary column buffers built with a
 //! [`ColumnWriter`](super::columns::ColumnWriter), so a single-layer format and a section here share
 //! the exact same column encoding.
@@ -12,7 +12,8 @@ use super::columns::ColumnWriter;
 // Section type tags. Stable on the wire — append new variants, never renumber.
 pub const SECTION_NEAR_POINTS: u8 = 1;
 pub const SECTION_FAR_CELLS: u8 = 2;
-pub const SECTION_ERODE_CELLS: u8 = 3;
+// Tag 3 (formerly SECTION_ERODE_CELLS) is retired — server-side far-cell erosion was removed.
+// Leave the gap; do not reuse this tag.
 pub const SECTION_REMOVED_POINTS: u8 = 4;
 pub const SECTION_REMOVED_CELLS: u8 = 5;
 

@@ -21,7 +21,7 @@ use super::{
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
-    geo::{fully_absorbed_cells, lat_lng_to_cells},
+    geo::lat_lng_to_cells,
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
@@ -30,7 +30,7 @@ use super::{
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_points, encode_points_delta, encode_points_stats, FarCell, FarLayer},
+    points_codec::{encode_map, encode_points, encode_points_delta, encode_points_stats, FarCell},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -608,10 +608,9 @@ async fn points_stats(
 /// query always runs with an empty filter and `friends_only=false`, and the far aggregation is
 /// always unfiltered; see `docs/map_endpoint.md`.
 ///
-/// `inner == 0` (the initial call) fetches the far grid: the cell-set difference between the
-/// `MAP_FAR_RADIUS_M` covering and the cells the near disc has already fully absorbed at `outer`.
-/// `inner > 0` (an expansion call) instead sends the cells newly fully-absorbed between `inner`
-/// and `outer` — pure cell-id math, no far recompute.
+/// `inner == 0` (the initial call) fetches and sends the full far grid — the plain `MAP_FAR_RADIUS_M`
+/// covering, with no server-side dedup against the near disc. `inner > 0` (an expansion call) sends
+/// near points only, no far section; the client owns masking the near/far seam itself.
 #[utoipa::path(
     get,
     path = "/map",
@@ -654,13 +653,7 @@ async fn map(
     };
 
     let far = if inner == 0.0 {
-        let discovery_cells = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
-        let absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, outer)?;
-        let absorbed_set: std::collections::HashSet<&str> = absorbed.iter().map(String::as_str).collect();
-        let far_cell_strs: Vec<String> = discovery_cells
-            .into_iter()
-            .filter(|c| !absorbed_set.contains(c.as_str()))
-            .collect();
+        let far_cell_strs = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
 
         let by_cell = get_map_far_cells(&state.pool, &far_cell_strs, caller).await?;
         let cells = by_cell
@@ -669,17 +662,9 @@ async fn map(
                 Ok(FarCell { cell_id: cell_id(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
             })
             .collect::<Result<Vec<_>, AppError>>()?;
-        FarLayer::FullGrid(cells)
+        Some(cells)
     } else {
-        let outer_absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, outer)?;
-        let inner_absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, inner)?;
-        let inner_set: std::collections::HashSet<&str> = inner_absorbed.iter().map(String::as_str).collect();
-        let newly_absorbed: Vec<u64> = outer_absorbed
-            .iter()
-            .filter(|c| !inner_set.contains(c.as_str()))
-            .map(|c| cell_id(c))
-            .collect::<Result<Vec<_>, AppError>>()?;
-        FarLayer::Erode(newly_absorbed)
+        None
     };
 
     let bytes = encode_map(params.lat, params.lng, snapshot_at, &mut near, far);

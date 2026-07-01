@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::codec::{
     columns::ColumnWriter,
-    container::{write_sections, Section, SECTION_ERODE_CELLS, SECTION_FAR_CELLS, SECTION_NEAR_POINTS},
+    container::{write_sections, Section, SECTION_FAR_CELLS, SECTION_NEAR_POINTS},
     geo,
     time::delta_seconds,
 };
@@ -212,23 +212,12 @@ pub fn encode_points_stats(stats: &mut [PointStats], snapshot_at: DateTime<Utc>)
 
 /// One far-layer cell aggregate: an abstract heat/patina signal plus the friends who've posted
 /// there. Carries no position — the client derives the cell's centroid from `cell_id` via its own
-/// H3 module (see [`crate::posts::geo::fully_absorbed_cells`] for the corresponding server-side
-/// cell-erosion test).
+/// H3 module.
 pub struct FarCell {
     pub cell_id: u64,
     pub heat: u8,
     pub patina: u8,
     pub friend_ids: Vec<Uuid>,
-}
-
-/// The far layer's shape for a given `/map` call — mutually exclusive with which section is
-/// emitted, so the wire format can never carry both a full grid and an erosion list in one
-/// response. `inner == 0` (the initial call) sends [`FarLayer::FullGrid`]; `inner > 0` (an
-/// expansion call) sends [`FarLayer::Erode`], the cell ids the growing near radius has just fully
-/// absorbed.
-pub enum FarLayer {
-    FullGrid(Vec<FarCell>),
-    Erode(Vec<u64>),
 }
 
 /// Builds the `FAR_CELLS` section body: CSR-encoded columns (`cell_id u64 | heat u8 | patina u8
@@ -266,38 +255,28 @@ fn encode_far_cells(mut cells: Vec<FarCell>) -> (u32, Vec<u8>) {
     (n as u32, w.finish())
 }
 
-/// Builds the `ERODE_CELLS` section body: a single sorted `cell_id u64` column.
-fn encode_erode_cells(mut cell_ids: Vec<u64>) -> (u32, Vec<u8>) {
-    cell_ids.sort_unstable();
-    let n = cell_ids.len();
-    let mut w = ColumnWriter::with_capacity(n * 8);
-    w.write_column(&cell_ids, |w, &id| w.write_u64(id));
-    (n as u32, w.finish())
-}
-
 /// Encodes the unified `/map` payload (version 4): the near-point layer (identical column layout
-/// to [`encode_points`]) plus either a full far-cell grid or an erosion list, in a tagged-section
-/// container (see [`crate::codec::container`]).
+/// to [`encode_points`]) plus an optional full far-cell grid, in a tagged-section container (see
+/// [`crate::codec::container`]).
 ///
 /// `near` is sorted ascending by id in place, exactly as in [`encode_points`] — the near section
-/// reuses [`write_point_columns`] so the two payloads can never diverge in column layout. The far
-/// layer is either aggregated cell data (`FarLayer::FullGrid`, sent once on the `inner == 0` call)
-/// or a bare list of newly fully-absorbed cell ids (`FarLayer::Erode`, sent on later `inner > 0`
-/// expansion calls) — never both.
+/// reuses [`write_point_columns`] so the two payloads can never diverge in column layout. `far` is
+/// the full discovery grid (sent once on the `inner == 0` call); later `inner > 0` expansion calls
+/// pass `None` and the payload carries the near band only — the client owns masking the near/far
+/// seam itself.
 ///
 /// Wire format:
 /// - Header: `version u8 = 4` | `base_lat f64` | `base_lng f64` | `lat_scale f64` | `lng_scale f64`
 ///   | `base_time i64`, followed by `write_sections`' `section_count u8` + section table.
 /// - `NEAR_POINTS` section: the six point columns, identical layout to [`encode_points`].
-/// - `FAR_CELLS` section (FullGrid only): CSR cell columns + flat friend-uuid tail (see
-///   [`encode_far_cells`]).
-/// - `ERODE_CELLS` section (Erode only): sorted `cell_id u64` column (see [`encode_erode_cells`]).
+/// - `FAR_CELLS` section (only when `far` is `Some`): CSR cell columns + flat friend-uuid tail
+///   (see [`encode_far_cells`]).
 pub fn encode_map(
     base_lat: f64,
     base_lng: f64,
     snapshot_at: DateTime<Utc>,
     near: &mut [SkeletonRow],
-    far: FarLayer,
+    far: Option<Vec<FarCell>>,
 ) -> Vec<u8> {
     near.sort_unstable_by_key(|r| r.id);
 
@@ -319,18 +298,16 @@ pub fn encode_map(
     write_point_columns(&mut near_w, near, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
     let near_section = Section::new(SECTION_NEAR_POINTS, near.len() as u32, near_w.finish());
 
-    let far_section = match far {
-        FarLayer::FullGrid(cells) => {
+    match far {
+        Some(cells) => {
             let (count, body) = encode_far_cells(cells);
-            Section::new(SECTION_FAR_CELLS, count, body)
+            let far_section = Section::new(SECTION_FAR_CELLS, count, body);
+            write_sections(&mut top, &[near_section, far_section]);
         }
-        FarLayer::Erode(cell_ids) => {
-            let (count, body) = encode_erode_cells(cell_ids);
-            Section::new(SECTION_ERODE_CELLS, count, body)
+        None => {
+            write_sections(&mut top, &[near_section]);
         }
-    };
-
-    write_sections(&mut top, &[near_section, far_section]);
+    }
     top.finish()
 }
 
@@ -602,7 +579,7 @@ mod tests {
         let friend_2 = uuid!("00000000-0000-0000-0000-0000000000f2");
         // Deliberately out of cell-id order and with one empty-friend cell, to verify both the
         // cell sort and the CSR offset math (including the zero-friend edge case).
-        let far = FarLayer::FullGrid(vec![
+        let far = Some(vec![
             FarCell { cell_id: 200, heat: 10, patina: 20, friend_ids: vec![] },
             FarCell { cell_id: 100, heat: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
         ]);
@@ -656,60 +633,6 @@ mod tests {
         assert_eq!(r.read_id(), *friend_2.as_bytes());
         // off_200..total(=2) is empty — cell 200's friend slice is friend_tail[2..2].
         assert_eq!(off_200 as usize, 2, "cell 200's slice starts at the tail end (no friends)");
-
-        assert_eq!(r.position(), buf.len(), "no trailing bytes");
-    }
-
-    /// Verifies the `/map` Erode case: version-4 header, NEAR_POINTS + ERODE_CELLS sections, and
-    /// that the erode section is a plain sorted `cell_id u64` column with no friend/heat data.
-    #[test]
-    fn encode_map_erode_round_trips() {
-        use crate::codec::columns::ColumnReader;
-        use chrono::TimeZone;
-        use uuid::uuid;
-
-        let base_lat = 51.5074f64;
-        let base_lng = -0.1278f64;
-        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
-
-        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
-        let mut near = vec![
-            SkeletonRow { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
-        ];
-
-        // Deliberately out of order to verify the sort.
-        let far = FarLayer::Erode(vec![300, 100, 200]);
-
-        let buf = encode_map(base_lat, base_lng, snapshot_at, &mut near, far);
-        let mut r = ColumnReader::new(&buf);
-
-        // Header
-        assert_eq!(r.read_u8(), 4, "version");
-        r.read_f64(); r.read_f64(); r.read_f64(); r.read_f64(); // base_lat/lng, scales
-        r.read_i64(); // base_time
-
-        // Section table
-        assert_eq!(r.read_u8(), 2, "section count");
-        let (near_tag, near_count, near_len) = (r.read_u8(), r.read_u32(), r.read_u32());
-        let (erode_tag, erode_count, erode_len) = (r.read_u8(), r.read_u32(), r.read_u32());
-        assert_eq!(near_tag, SECTION_NEAR_POINTS);
-        assert_eq!(near_count, 1);
-        assert_eq!(near_len, 29);
-        assert_eq!(erode_tag, SECTION_ERODE_CELLS);
-        assert_eq!(erode_count, 3);
-        assert_eq!(erode_len, 3 * 8);
-
-        // NEAR_POINTS body — just walk past it.
-        r.read_id();
-        r.read_i16(); r.read_i16();
-        r.read_i32();
-        r.read_u32();
-        r.read_u8();
-
-        // ERODE_CELLS body — sorted ascending.
-        assert_eq!(r.read_u64(), 100);
-        assert_eq!(r.read_u64(), 200);
-        assert_eq!(r.read_u64(), 300);
 
         assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }

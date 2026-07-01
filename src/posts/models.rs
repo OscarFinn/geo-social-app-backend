@@ -335,7 +335,8 @@ pub struct MapQuery {
     pub lat: f64,
     pub lng: f64,
     /// Inner radius (m) of the requested near band; 0 (default) starts at the disc centre and
-    /// also selects the `FAR_CELLS` full-grid section. `inner > 0` selects `ERODE_CELLS` instead.
+    /// also selects the `FAR_CELLS` full-grid section. `inner > 0` carries near points only, no
+    /// far section.
     pub inner: Option<f64>,
     /// Outer radius (m) of the requested near band; clamped to the readable radius (the default).
     pub outer: Option<f64>,
