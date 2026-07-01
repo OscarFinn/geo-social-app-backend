@@ -969,7 +969,7 @@ async fn map_far_delta_content_appeared_loads_cell(pool: PgPool) {
 async fn map_far_delta_movement_enters_and_exits(pool: PgPool) {
     use crate::posts::geo::{cell_id_to_u64, h3_cells};
     let user = seed_user(&pool).await;
-    let new_lat = LAT + 0.05; // ~5.5km north — far cover sets are disjoint.
+    let new_lat = LAT + 0.1; // ~11km north — beyond twice the 5km far radius, so the covers are disjoint.
     insert_post(&pool, user, "new", new_lat, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     insert_post(&pool, user, "prev", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     let friends = fetch_friend_ids(&pool, Caller::User(user)).await.unwrap();
