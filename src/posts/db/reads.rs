@@ -10,6 +10,7 @@ use super::{
     push_user_vote_col, push_visibility_filter,
     DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
+use std::collections::HashMap;
 use super::super::geo::lat_lng_to_cells;
 use super::super::points_codec::SkeletonRow;
 use super::super::models::{
@@ -514,6 +515,109 @@ pub async fn get_post_points_stats(
 
     let stats = qb.build_query_as::<PointStats>().fetch_all(pool).await?;
     Ok((stats, snapshot_at))
+}
+
+// ── Map far layer ─────────────────────────────────────────────────────────────
+
+/// One far cell's aggregated signals, as returned by [`get_map_far_cells`] (before the cell id is
+/// resolved to its `u64` wire form).
+#[derive(Default)]
+pub struct FarCellAgg {
+    pub heat: u8,
+    pub patina: u8,
+    pub friend_ids: Vec<Uuid>,
+}
+
+/// Far-layer **heat** — how lively a cell is *right now*. Placeholder: recent (last-7-day) post
+/// count, log-scaled to a `u8`. Edit *this* function when tuning heat (time-decay, unique-user
+/// weighting) — tracked in `docs/map_endpoint.md`.
+fn heat(recent_posts: i64) -> u8 {
+    log_bucket(recent_posts)
+}
+
+/// Far-layer **patina** — a cell's accumulated, age-agnostic *presence*. Placeholder: all-time post
+/// count, log-scaled to a `u8`. Edit *this* function when tuning patina (unique-user weighting) —
+/// tracked in `docs/map_endpoint.md`.
+fn patina(total_posts: i64) -> u8 {
+    log_bucket(total_posts)
+}
+
+/// Shared placeholder curve behind [`heat`] and [`patina`]: raw `count → u8`, log-scaled. Only the
+/// shape the two happen to share *today* — they're expected to diverge once tuned, so edit them,
+/// not this.
+fn log_bucket(n: i64) -> u8 {
+    (24.0 * ((1 + n.max(0)) as f64).log2()).round().min(255.0) as u8
+}
+
+/// Per-cell heat/patina + friend-post aggregation for the `/map` far layer, over a given cell
+/// set. Two independent queries merged in Rust rather than one join, because they have different
+/// shapes and different cost profiles:
+///
+/// - **Public signal** (heat/patina): counts public, active, published posts per cell — both
+///   all-time (`patina`) and last-7-days (`heat`) — restricted to `cells` directly in SQL so it
+///   can use a covering index and stay index-only.
+/// - **Friend signal**: which friends have posted where (public or friends-tier, never private),
+///   for the tap-to-see-friends list. This one is driven from the caller's friend set instead —
+///   deliberately **not** filtered by the cell array in SQL. Binding a ~1000-cell array forces the
+///   planner to rebuild that bitmap once per friend, which is the same query-plan trap the
+///   discovery endpoint hit; fetching the friends' (small) post set unfiltered and dropping
+///   out-of-cell-set rows in the Rust merge avoids it. A guest has no friends, so this half is
+///   empty and only the public heat/patina shows.
+///
+/// No `PostFilter` here — `/map` filtering (from/to/months/friends_only) is deliberately parked
+/// for a later design pass; this aggregation is always unfiltered.
+///
+/// Returns only non-empty cells, keyed by cell string, each mapped to a [`FarCellAgg`].
+pub async fn get_map_far_cells(
+    pool: &PgPool,
+    cells: &[String],
+    caller: Caller,
+) -> Result<HashMap<String, FarCellAgg>, AppError> {
+    if cells.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut pub_qb = QueryBuilder::new(
+        "SELECT p.h3_r9,
+                COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE p.published_at > now() - interval '7 days') AS recent
+         FROM posts p WHERE p.h3_r9 = ANY(",
+    );
+    pub_qb.push_bind(cells);
+    pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
+    pub_qb.push(" GROUP BY p.h3_r9");
+    let public: Vec<(String, i64, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
+
+    let friends: Vec<(String, Uuid)> = match caller {
+        Caller::User(id) => {
+            let mut fr_qb = QueryBuilder::new(
+                "SELECT p.h3_r9, p.user_id FROM posts p
+                 WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = ",
+            );
+            fr_qb.push_bind(id);
+            fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
+            fr_qb.build_query_as().fetch_all(pool).await?
+        }
+        Caller::Guest => Vec::new(),
+    };
+
+    // Merge on the union of cells: a cell shows if it has public activity or a friend post.
+    let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
+    let mut by_cell: HashMap<String, FarCellAgg> = HashMap::new();
+    for (cell, total, recent) in public {
+        let entry = by_cell.entry(cell).or_default();
+        entry.heat = heat(recent);
+        entry.patina = patina(total);
+    }
+    for (cell, user_id) in friends {
+        if cell_set.contains(cell.as_str()) {
+            let entry = by_cell.entry(cell).or_default();
+            if !entry.friend_ids.contains(&user_id) {
+                entry.friend_ids.push(user_id);
+            }
+        }
+    }
+    Ok(by_cell)
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {

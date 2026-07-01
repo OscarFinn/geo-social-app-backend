@@ -7,6 +7,10 @@ use super::models::PostFilter;
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const DISCOVERY_RADIUS_M: f64 = 5000.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
+/// Far-layer settling radius for `/map` — deliberately far short of [`DISCOVERY_RADIUS_M`].
+/// Provisional: the far layer is a near-edge glow, not the old wide discovery disc, and this
+/// value is expected to move as that rendering distance gets tuned.
+pub const MAP_FAR_RADIUS_M: f64 = 1500.0;
 
 // ── Shared query builder helpers ──────────────────────────────────────────────
 

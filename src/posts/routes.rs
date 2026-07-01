@@ -15,21 +15,22 @@ use crate::{
 use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
-        get_my_deleted_posts, get_my_drafts, get_my_posts,
+        get_map_far_cells, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_images_by_ids, get_post_points_delta,
         get_post_points_skeleton, get_post_points_stats, get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
-        READABLE_RADIUS_M,
+        MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
+    geo::{fully_absorbed_cells, lat_lng_to_cells},
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
         DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
-        MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
+        MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
         PointsChangedQuery, PointsQuery, PointsStatsQuery,
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_points, encode_points_delta, encode_points_stats},
+    points_codec::{encode_map, encode_points, encode_points_delta, encode_points_stats, FarCell, FarLayer},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -41,6 +42,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(points))
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
+        .routes(routes!(map))
         .routes(routes!(posts_by_ids))
         .routes(routes!(point_images))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
@@ -595,5 +597,91 @@ async fn points_stats(
         &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, caller,
     ).await?;
     let bytes = encode_points_stats(&mut stats, snapshot_at);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+/// Unified map-state full load: the near (readable-disc) point layer plus the far (abstract
+/// heat/patina) cell layer, from one position and one snapshot. Encoded as a tagged-section
+/// binary payload (version 4) — see [`encode_map`]. Open to guests.
+///
+/// Filtering (`from`/`to`/months`/`friends_only`) is deliberately out of scope here — the near
+/// query always runs with an empty filter and `friends_only=false`, and the far aggregation is
+/// always unfiltered; see `docs/map_endpoint.md`.
+///
+/// `inner == 0` (the initial call) fetches the far grid: the cell-set difference between the
+/// `MAP_FAR_RADIUS_M` covering and the cells the near disc has already fully absorbed at `outer`.
+/// `inner > 0` (an expansion call) instead sends the cells newly fully-absorbed between `inner`
+/// and `outer` — pure cell-id math, no far recompute.
+#[utoipa::path(
+    get,
+    path = "/map",
+    tag = "Posts",
+    params(MapQuery),
+    responses(
+        (status = 200, description = "Near points + far cells (binary)", content_type = "application/octet-stream"),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Malformed or expired token"),
+    )
+)]
+async fn map(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(params): Query<MapQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let inner = params.inner.unwrap_or(0.0);
+    if inner < 0.0 || inner >= outer {
+        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+    }
+
+    // Filtering is parked (see docs/map_endpoint.md) — always the empty filter, never
+    // friends-only, for both the near query and the far aggregation below.
+    let empty_filter = PostFilter { from: None, to: None, months: None };
+
+    // Near and far each fetch friends separately for now (get_post_points_skeleton and
+    // get_map_far_cells both prefetch independently) — unify into one fetch when /map/delta
+    // lands and the two layers share a single handler-level friend prefetch.
+    let (mut near, snapshot_at) = get_post_points_skeleton(
+        &state.pool, params.lat, params.lng, inner, outer, &empty_filter, false, caller,
+    ).await?;
+
+    let cell_id = |s: &str| -> Result<u64, AppError> {
+        Ok(u64::from(
+            s.parse::<h3o::CellIndex>()
+                .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid H3 cell '{s}'")))?,
+        ))
+    };
+
+    let far = if inner == 0.0 {
+        let discovery_cells = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
+        let absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, outer)?;
+        let absorbed_set: std::collections::HashSet<&str> = absorbed.iter().map(String::as_str).collect();
+        let far_cell_strs: Vec<String> = discovery_cells
+            .into_iter()
+            .filter(|c| !absorbed_set.contains(c.as_str()))
+            .collect();
+
+        let by_cell = get_map_far_cells(&state.pool, &far_cell_strs, caller).await?;
+        let cells = by_cell
+            .into_iter()
+            .map(|(cell, agg)| {
+                Ok(FarCell { cell_id: cell_id(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        FarLayer::FullGrid(cells)
+    } else {
+        let outer_absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, outer)?;
+        let inner_absorbed = fully_absorbed_cells(params.lat, params.lng, h3o::Resolution::Nine, inner)?;
+        let inner_set: std::collections::HashSet<&str> = inner_absorbed.iter().map(String::as_str).collect();
+        let newly_absorbed: Vec<u64> = outer_absorbed
+            .iter()
+            .filter(|c| !inner_set.contains(c.as_str()))
+            .map(|c| cell_id(c))
+            .collect::<Result<Vec<_>, AppError>>()?;
+        FarLayer::Erode(newly_absorbed)
+    };
+
+    let bytes = encode_map(params.lat, params.lng, snapshot_at, &mut near, far);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
