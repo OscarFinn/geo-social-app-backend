@@ -14,7 +14,7 @@ use crate::{
 };
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
+        apply_vote, delete_post, edit_post, get_discovery_changed,
         get_map_far_cells, get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_images_by_ids, get_post_points_delta,
         get_post_points_skeleton, get_post_points_stats, get_post_stats, get_posts_by_ids,
@@ -24,22 +24,20 @@ use super::{
     geo::lat_lng_to_cells,
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
-        DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
+        EditPostRequest, GetPostQuery,
         MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsChangedQuery, PointsQuery, PointsStatsQuery,
+        PointsChangedQuery, PointsStatsQuery,
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_points, encode_points_delta, encode_points_stats, FarCell},
+    points_codec::{encode_map, encode_points_delta, encode_points_stats, FarCell},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_post))
         .routes(routes!(stats))
-        .routes(routes!(discovery))
         .routes(routes!(discovery_changed))
-        .routes(routes!(points))
         .routes(routes!(points_changed))
         .routes(routes!(points_stats))
         .routes(routes!(map))
@@ -115,30 +113,6 @@ async fn create_post(
     )
     .await?;
     Ok(Json(IdResponse { id: post_id }))
-}
-
-/// Discovery clusters — aggregate public + friend post counts per H3 cell (500 m–5 km). Open to
-/// guests: a logged-out caller sees the public count only (no friend overlay).
-#[utoipa::path(
-    get,
-    path = "/posts/discovery",
-    tag = "Discovery",
-    params(DiscoveryQuery),
-    responses(
-        (status = 200, description = "Cluster list", body = DiscoveryResponse),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Malformed or expired token"),
-    )
-)]
-async fn discovery(
-    State(state): State<AppState>,
-    caller: Caller,
-    Query(params): Query<DiscoveryQuery>,
-) -> Result<Json<DiscoveryResponse>, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let (clusters, snapshot_at) = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, caller).await?;
-    Ok(Json(DiscoveryResponse { clusters, snapshot_at }))
 }
 
 /// Discovery delta — cells newly in range or whose count changed since the last poll,
@@ -438,38 +412,6 @@ async fn my_drafts(
     auth: AuthUser,
 ) -> Result<Json<Vec<Post>>, AppError> {
     Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
-}
-
-/// Full readable-disc point set for client-side clustering, encoded as a compact binary payload.
-/// Open to guests (public posts in range; `friends_only` yields an empty set for a guest).
-#[utoipa::path(
-    get,
-    path = "/posts/points",
-    tag = "Posts",
-    params(PointsQuery),
-    responses(
-        (status = 200, description = "Full point set (binary)", content_type = "application/octet-stream"),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Malformed or expired token"),
-    )
-)]
-async fn points(
-    State(state): State<AppState>,
-    caller: Caller,
-    Query(params): Query<PointsQuery>,
-) -> Result<impl IntoResponse, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
-    let inner = params.inner.unwrap_or(0.0);
-    if inner < 0.0 || inner >= outer {
-        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
-    }
-    let (mut rows, snapshot_at) = get_post_points_skeleton(
-        &state.pool, params.lat, params.lng, inner, outer, &filter, params.friends_only, caller,
-    ).await?;
-    let bytes = encode_points(&mut rows, params.lat, params.lng, snapshot_at);
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
 
 /// Delta update for the readable-disc point set since the last full fetch, encoded as a compact

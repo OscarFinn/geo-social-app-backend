@@ -141,27 +141,6 @@ async fn aggregate_discovery_cells(
     Ok(by_cell)
 }
 
-pub async fn get_discovery_clusters(
-    pool: &PgPool,
-    lat: f64,
-    lng: f64,
-    filter: &PostFilter,
-    caller: Caller,
-) -> Result<(Vec<DiscoveryCluster>, chrono::DateTime<chrono::Utc>), AppError> {
-    // Captured before reading rows so it's a safe `since` for the first /changed call.
-    let snapshot_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-
-    let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, DISCOVERY_RADIUS_M)?;
-    let by_cell = aggregate_discovery_cells(pool, &cells, filter, caller).await?;
-    let mut clusters: Vec<DiscoveryCluster> = by_cell
-        .into_iter()
-        .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster { cell_id, post_count, friend_count })
-        .collect();
-    clusters.sort_by(|a, b| b.post_count.cmp(&a.post_count));
-    Ok((clusters, snapshot_at))
-}
-
 /// Movement + content delta for the discovery grid. Returns counts for cells newly in
 /// range (the caller moved) or whose count changed since `since` (a post was
 /// published/deleted/hidden/restored — all bump access_at), plus the ids of cells that
@@ -367,8 +346,11 @@ pub async fn get_post_points_full(
 }
 
 /// The caller's friend ids, or an empty list for a guest. Fetched once so the points query can
-/// resolve friendship by array membership instead of a per-row subquery.
-async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
+/// resolve friendship by array membership instead of a per-row subquery. `pub(crate)` so callers
+/// that need to share one prefetch across multiple queries (e.g. the `/map` handler, across its
+/// near and far layers) can fetch it themselves instead of going through
+/// [`get_post_points_skeleton`].
+pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
     match caller {
         Caller::User(id) => Ok(
             sqlx::query_scalar("SELECT friend_id FROM friendships WHERE user_id = $1")

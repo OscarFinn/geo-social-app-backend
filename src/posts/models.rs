@@ -58,14 +58,6 @@ pub struct DiscoveryCluster {
     pub friend_count: i64,
 }
 
-/// Full response from /posts/discovery.
-#[derive(Serialize, ToSchema)]
-pub struct DiscoveryResponse {
-    pub clusters: Vec<DiscoveryCluster>,
-    /// Server snapshot time — send back as `since` for the first /changed call.
-    pub snapshot_at: DateTime<Utc>,
-}
-
 /// Delta response from /posts/discovery/changed.
 #[derive(Serialize, ToSchema)]
 pub struct DiscoveryChangedResponse {
@@ -163,15 +155,6 @@ pub struct GetPostQuery {
 }
 
 #[derive(Deserialize, IntoParams)]
-pub struct DiscoveryQuery {
-    pub lat: f64,
-    pub lng: f64,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    pub months: Option<String>,
-}
-
-#[derive(Deserialize, IntoParams)]
 pub struct DiscoveryChangedQuery {
     pub lat: f64,
     pub lng: f64,
@@ -226,22 +209,6 @@ pub struct PostPoint {
     pub is_friend: bool,
     pub is_own: bool,
     pub post_type: PostType,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct PointsQuery {
-    pub lat: f64,
-    pub lng: f64,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    /// Comma-separated month numbers 1–12.
-    pub months: Option<String>,
-    #[serde(default)]
-    pub friends_only: bool,
-    /// Inner radius (m) of the requested band; 0 (default) starts at the disc centre.
-    pub inner: Option<f64>,
-    /// Outer radius (m) of the requested band; clamped to the readable radius (the default).
-    pub outer: Option<f64>,
 }
 
 #[derive(Deserialize, IntoParams)]

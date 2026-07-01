@@ -1,6 +1,5 @@
 use super::*;
 use chrono::{DateTime, Utc};
-use h3o::{LatLng, Resolution};
 use sqlx::{PgPool, Row};
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
@@ -29,20 +28,6 @@ async fn seed_user_named(pool: &PgPool, name: &str) -> Uuid {
     )
     .bind(name)
     .bind(format!("{name}@example.com"))
-    .fetch_one(pool).await.unwrap().get("id")
-}
-
-async fn seed_post_at(pool: &PgPool, user_id: Uuid, lat: f64, lng: f64, ts: DateTime<Utc>) -> Uuid {
-    let h3_r9 = LatLng::new(lat, lng).unwrap().to_cell(Resolution::Nine).to_string();
-    let wkt = format!("POINT({lng} {lat})");
-    sqlx::query(
-        "INSERT INTO posts (user_id, body, location, h3_r9, pinned_at, published_at)
-         VALUES ($1, 'test post', ST_GeomFromText($2, 4326), $3, $4, $4)
-         RETURNING id",
-    )
-    .bind(user_id).bind(&wkt)
-    .bind(&h3_r9)
-    .bind(ts)
     .fetch_one(pool).await.unwrap().get("id")
 }
 
@@ -245,28 +230,6 @@ async fn get_my_deleted_posts_returns_deleted(pool: PgPool) {
     let deleted = get_my_deleted_posts(&pool, user_id).await.unwrap();
     assert_eq!(deleted.len(), 1);
     assert_eq!(deleted[0].id, post_id);
-}
-
-// ── discovery ─────────────────────────────────────────────────────────────
-
-#[sqlx::test]
-async fn get_discovery_clusters_live_query(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    insert_post(&pool, user_id, "discoverable", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    let (clusters, _) = get_discovery_clusters(&pool, LAT, LNG, &no_filter(), Caller::User(user_id)).await.unwrap();
-    assert!(!clusters.is_empty());
-    assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
-    assert_eq!(clusters.iter().map(|c| c.friend_count).sum::<i64>(), 0);
-}
-
-#[sqlx::test]
-async fn get_discovery_clusters_month_filter(pool: PgPool) {
-    let user_id = seed_user(&pool).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-06-15T12:00:00Z")).await;
-    seed_post_at(&pool, user_id, LAT, LNG, ts("2024-12-15T12:00:00Z")).await;
-    let filter = PostFilter { from: None, to: None, months: Some(vec![6]) };
-    let (clusters, _) = get_discovery_clusters(&pool, LAT, LNG, &filter, Caller::User(user_id)).await.unwrap();
-    assert_eq!(clusters.iter().map(|c| c.post_count).sum::<i64>(), 1);
 }
 
 // ── /posts/discovery/changed ──────────────────────────────────────────────
@@ -1218,17 +1181,6 @@ async fn guest_cannot_read_public_post_out_of_range(pool: PgPool) {
     let post_id = insert_post(&pool, author, "far public", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
     let err = get_post_by_id(&pool, post_id, Caller::Guest, 57.0, LNG).await.unwrap_err();
     assert!(matches!(err, AppError::NotFound));
-}
-
-#[sqlx::test]
-async fn guest_discovery_counts_public_only(pool: PgPool) {
-    let author = seed_user(&pool).await;
-    insert_post(&pool, author, "p", LAT, LNG, None, PostType::TextOnly, Visibility::Public, true).await.unwrap();
-    let (clusters, _) = get_discovery_clusters(&pool, LAT, LNG, &no_filter(), Caller::Guest).await.unwrap();
-    let total_public: i64 = clusters.iter().map(|c| c.post_count).sum();
-    let total_friend: i64 = clusters.iter().map(|c| c.friend_count).sum();
-    assert_eq!(total_public, 1);
-    assert_eq!(total_friend, 0);
 }
 
 #[sqlx::test]
