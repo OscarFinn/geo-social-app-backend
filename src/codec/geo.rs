@@ -80,3 +80,65 @@ mod tests {
         assert!((back_lng - lng).abs() * M_PER_DEG_LAT < 0.02);
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::posts::db::READABLE_RADIUS_M;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any point inside the readable-radius disc, at any latitude, projects to an offset
+        /// that stays within the safe `i16` range — never anywhere near saturating.
+        #[test]
+        fn disc_always_fits_the_safe_range(
+            base_lat in -85.0f64..85.0,
+            base_lng in -180.0f64..180.0,
+            theta in 0.0f64..std::f64::consts::TAU,
+            d in 0.0f64..READABLE_RADIUS_M,
+        ) {
+            let dlat_deg = (d * theta.cos()) / M_PER_DEG_LAT;
+            let dlng_deg = (d * theta.sin()) / (M_PER_DEG_LAT * base_lat.to_radians().cos());
+            let lat = base_lat + dlat_deg;
+            let lng = base_lng + dlng_deg;
+
+            let (lat_scale, lng_scale) = scales_for(READABLE_RADIUS_M, base_lat);
+            let (lat_off, lng_off) = project(lat, lng, base_lat, base_lng, lat_scale, lng_scale);
+
+            let bound = I16_SAFE_RANGE.round() as i16 + 1;
+            prop_assert!(lat_off.abs() <= bound, "lat_off {lat_off} exceeded {bound}");
+            prop_assert!(lng_off.abs() <= bound, "lng_off {lng_off} exceeded {bound}");
+        }
+
+        /// Quantisation error introduced by projecting then un-projecting never exceeds one
+        /// quantum on either axis, at any latitude.
+        #[test]
+        fn quantisation_error_stays_within_one_quantum(
+            base_lat in -85.0f64..85.0,
+            base_lng in -180.0f64..180.0,
+            theta in 0.0f64..std::f64::consts::TAU,
+            d in 0.0f64..READABLE_RADIUS_M,
+        ) {
+            let dlat_deg = (d * theta.cos()) / M_PER_DEG_LAT;
+            let dlng_deg = (d * theta.sin()) / (M_PER_DEG_LAT * base_lat.to_radians().cos());
+            let lat = base_lat + dlat_deg;
+            let lng = base_lng + dlng_deg;
+
+            let (lat_scale, lng_scale) = scales_for(READABLE_RADIUS_M, base_lat);
+            let (lat_off, lng_off) = project(lat, lng, base_lat, base_lng, lat_scale, lng_scale);
+
+            let back_lat = base_lat + lat_off as f64 / lat_scale;
+            let back_lng = base_lng + lng_off as f64 / lng_scale;
+
+            let lat_quantum_m = M_PER_DEG_LAT / lat_scale;
+            let lng_quantum_m = M_PER_DEG_LAT * base_lat.to_radians().cos() / lng_scale;
+
+            let lat_error_m = (back_lat - lat).abs() * M_PER_DEG_LAT;
+            let lng_error_m = (back_lng - lng).abs() * M_PER_DEG_LAT * base_lat.to_radians().cos();
+
+            let eps = 1e-6;
+            prop_assert!(lat_error_m <= lat_quantum_m + eps, "lat error {lat_error_m} > quantum {lat_quantum_m}");
+            prop_assert!(lng_error_m <= lng_quantum_m.abs() + eps, "lng error {lng_error_m} > quantum {lng_quantum_m}");
+        }
+    }
+}

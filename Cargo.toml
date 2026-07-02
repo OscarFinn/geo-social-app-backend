@@ -6,6 +6,7 @@ default-run = "backend"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+proptest = "1"
 
 [dependencies]
 # Web framework + async runtime

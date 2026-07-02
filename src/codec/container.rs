@@ -85,3 +85,68 @@ mod tests {
         assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::codec::columns::{ColumnReader, ColumnWriter};
+    use proptest::prelude::*;
+
+    /// Test-side stand-in for a real section: enough to write and to check back against.
+    #[derive(Debug, Clone)]
+    struct InputSection {
+        tag: u8,
+        count: u32,
+        body: Vec<u8>,
+    }
+
+    fn input_section_strategy() -> impl Strategy<Value = InputSection> {
+        (any::<u8>(), any::<u32>(), proptest::collection::vec(any::<u8>(), 0..=64))
+            .prop_map(|(tag, count, body)| InputSection { tag, count, body })
+    }
+
+    proptest! {
+        /// A fixed header byte plus an arbitrary section table and bodies round-trip through
+        /// `write_sections` and a hand-rolled reader: table contents, body bytes, and body
+        /// lengths all recovered exactly, with no trailing bytes left unread.
+        #[test]
+        fn sections_round_trip(
+            header in any::<u8>(),
+            inputs in proptest::collection::vec(input_section_strategy(), 0..=255),
+        ) {
+            let sections: Vec<Section> = inputs
+                .iter()
+                .map(|s| Section::new(s.tag, s.count, s.body.clone()))
+                .collect();
+
+            let mut w = ColumnWriter::new();
+            w.write_u8(header);
+            write_sections(&mut w, &sections);
+            let buf = w.finish();
+
+            let mut r = ColumnReader::new(&buf);
+            prop_assert_eq!(r.read_u8(), header);
+            prop_assert_eq!(r.read_u8() as usize, inputs.len());
+
+            let mut table = Vec::with_capacity(inputs.len());
+            for _ in 0..inputs.len() {
+                table.push((r.read_u8(), r.read_u32(), r.read_u32()));
+            }
+            for (input, &(tag, count, byte_len)) in inputs.iter().zip(table.iter()) {
+                prop_assert_eq!(tag, input.tag);
+                prop_assert_eq!(count, input.count);
+                prop_assert_eq!(byte_len as usize, input.body.len());
+            }
+
+            for (input, &(_, _, byte_len)) in inputs.iter().zip(table.iter()) {
+                let start = r.position();
+                for _ in 0..byte_len {
+                    r.read_u8();
+                }
+                prop_assert_eq!(&buf[start..start + byte_len as usize], input.body.as_slice());
+            }
+
+            prop_assert_eq!(r.position(), buf.len());
+        }
+    }
+}

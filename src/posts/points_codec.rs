@@ -338,6 +338,31 @@ mod tests {
         assert_eq!((g >> 4) & 0b11, 2);
     }
 
+    /// Exhaustively covers all 2×2×3×3 = 36 (is_friend, is_own, visibility, post_type)
+    /// combinations: every field unpacks to its expected bits, and bits 6-7 (unused) stay zero.
+    #[test]
+    fn flags_pack_exhaustively_over_all_combinations() {
+        let visibilities = [Visibility::Public, Visibility::Friends, Visibility::Private];
+        let post_types = [PostType::Camera, PostType::Album, PostType::TextOnly];
+
+        for &is_friend in &[false, true] {
+            for &is_own in &[false, true] {
+                for (vis_bits, &visibility) in visibilities.iter().enumerate() {
+                    for (pt_bits, post_type) in post_types.iter().enumerate() {
+                        let post_type = post_type.clone();
+                        let f = pack_flags(&row(visibility, post_type.clone(), is_friend, is_own));
+
+                        assert_eq!(f & 0b1, is_friend as u8, "is_friend bit for {visibility:?}/{post_type:?}");
+                        assert_eq!((f >> 1) & 0b1, is_own as u8, "is_own bit for {visibility:?}/{post_type:?}");
+                        assert_eq!((f >> 2) & 0b11, vis_bits as u8, "visibility bits for {visibility:?}");
+                        assert_eq!((f >> 4) & 0b11, pt_bits as u8, "post_type bits for {post_type:?}");
+                        assert_eq!((f >> 6) & 0b11, 0, "bits 6-7 must stay zero");
+                    }
+                }
+            }
+        }
+    }
+
     /// Verifies the stats payload: version-3 header (count + base_time only, no coords), then
     /// id-sorted id and score columns.
     #[test]

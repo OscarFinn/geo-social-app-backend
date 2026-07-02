@@ -176,3 +176,71 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One `write_*`/`read_*` pair, covering every scalar `ColumnWriter` supports.
+    #[derive(Debug, Clone)]
+    enum Op {
+        U8(u8),
+        U32(u32),
+        U64(u64),
+        I16(i16),
+        I32(i32),
+        I64(i64),
+        F64(f64),
+        Id([u8; 16]),
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            any::<u8>().prop_map(Op::U8),
+            any::<u32>().prop_map(Op::U32),
+            any::<u64>().prop_map(Op::U64),
+            any::<i16>().prop_map(Op::I16),
+            any::<i32>().prop_map(Op::I32),
+            any::<i64>().prop_map(Op::I64),
+            proptest::num::f64::ANY.prop_map(Op::F64),
+            any::<[u8; 16]>().prop_map(Op::Id),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn writer_reader_round_trip(ops in proptest::collection::vec(op_strategy(), 0..64)) {
+            let mut w = ColumnWriter::new();
+            for op in &ops {
+                match op {
+                    Op::U8(v) => w.write_u8(*v),
+                    Op::U32(v) => w.write_u32(*v),
+                    Op::U64(v) => w.write_u64(*v),
+                    Op::I16(v) => w.write_i16(*v),
+                    Op::I32(v) => w.write_i32(*v),
+                    Op::I64(v) => w.write_i64(*v),
+                    Op::F64(v) => w.write_f64(*v),
+                    Op::Id(v) => w.write_id(v),
+                }
+            }
+            let buf = w.finish();
+
+            let mut r = ColumnReader::new(&buf);
+            for op in &ops {
+                match op {
+                    Op::U8(v) => prop_assert_eq!(r.read_u8(), *v),
+                    Op::U32(v) => prop_assert_eq!(r.read_u32(), *v),
+                    Op::U64(v) => prop_assert_eq!(r.read_u64(), *v),
+                    Op::I16(v) => prop_assert_eq!(r.read_i16(), *v),
+                    Op::I32(v) => prop_assert_eq!(r.read_i32(), *v),
+                    Op::I64(v) => prop_assert_eq!(r.read_i64(), *v),
+                    // Raw little-endian bytes must round-trip bit-exact, including NaN payloads.
+                    Op::F64(v) => prop_assert_eq!(r.read_f64().to_bits(), v.to_bits()),
+                    Op::Id(v) => prop_assert_eq!(r.read_id(), *v),
+                }
+            }
+            prop_assert_eq!(r.position(), buf.len());
+        }
+    }
+}
