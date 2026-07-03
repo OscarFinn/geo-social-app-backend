@@ -13,11 +13,14 @@ async fn register_returns_token_pair(pool: PgPool) {
     let app = build_app(test_state(pool));
 
     let resp = app
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 
@@ -34,20 +37,26 @@ async fn register_duplicate_username_returns_400(pool: PgPool) {
     let app = build_app(test_state(pool));
 
     app.clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 
     let resp = app
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "other@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "other@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 
@@ -63,10 +72,13 @@ async fn login_returns_token_pair(pool: PgPool) {
     register(&app, "alice", "alice@example.com", "secret123").await;
 
     let resp = app
-        .oneshot(post_json("/auth/login", json!({
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/login",
+            json!({
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 
@@ -84,11 +96,14 @@ async fn login_shared_device_creates_capped_session(pool: PgPool) {
     register(&app, "alice", "alice@example.com", "secret123").await;
 
     let resp = app
-        .oneshot(post_json("/auth/login", json!({
-            "email": "alice@example.com",
-            "password": "secret123",
-            "shared_device": true,
-        })))
+        .oneshot(post_json(
+            "/auth/login",
+            json!({
+                "email": "alice@example.com",
+                "password": "secret123",
+                "shared_device": true,
+            }),
+        ))
         .await
         .unwrap();
 
@@ -105,7 +120,10 @@ async fn login_shared_device_creates_capped_session(pool: PgPool) {
     .unwrap();
 
     let cap: Option<chrono::DateTime<chrono::Utc>> = row.get("absolute_expiry_at");
-    assert!(cap.is_some(), "shared_device session should have an absolute cap");
+    assert!(
+        cap.is_some(),
+        "shared_device session should have an absolute cap"
+    );
 }
 
 #[sqlx::test]
@@ -115,10 +133,13 @@ async fn login_persistent_has_no_absolute_cap(pool: PgPool) {
     register(&app, "alice", "alice@example.com", "secret123").await;
 
     let resp = app
-        .oneshot(post_json("/auth/login", json!({
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/login",
+            json!({
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 
@@ -134,7 +155,10 @@ async fn login_persistent_has_no_absolute_cap(pool: PgPool) {
     .unwrap();
 
     let cap: Option<chrono::DateTime<chrono::Utc>> = row.get("absolute_expiry_at");
-    assert!(cap.is_none(), "persistent session should have no absolute cap");
+    assert!(
+        cap.is_none(),
+        "persistent session should have no absolute cap"
+    );
 }
 
 #[sqlx::test]
@@ -143,18 +167,24 @@ async fn refresh_returns_new_token_pair(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
     let body = response_json(resp).await;
     let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
 
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": refresh_token }),
+        ))
         .await
         .unwrap();
 
@@ -171,11 +201,14 @@ async fn refreshed_access_token_authenticates(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
     let body = response_json(resp).await;
@@ -183,7 +216,10 @@ async fn refreshed_access_token_authenticates(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": refresh_token }),
+        ))
         .await
         .unwrap();
     let body = response_json(resp).await;
@@ -203,30 +239,48 @@ async fn refresh_replayed_token_after_advance_returns_401(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
-    let token_a = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
+    let token_a = response_json(resp).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Advance the chain twice (A → B → C) so A's child is itself spent.
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a.clone() })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": token_a.clone() }),
+        ))
         .await
         .unwrap();
-    let token_b = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
+    let token_b = response_json(resp).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     app.clone()
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_b })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": token_b }),
+        ))
         .await
         .unwrap();
 
     // Replaying A now signals theft — the chain advanced without this caller.
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": token_a }),
+        ))
         .await
         .unwrap();
 
@@ -239,24 +293,36 @@ async fn refresh_benign_retry_within_grace_returns_200(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
-    let token_a = response_json(resp).await["refresh_token"].as_str().unwrap().to_string();
+    let token_a = response_json(resp).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // First refresh succeeds (A → B); imagine its response was lost in transit.
     app.clone()
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a.clone() })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": token_a.clone() }),
+        ))
         .await
         .unwrap();
 
     // The client retries A within the grace window — benign, returns a fresh pair.
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": token_a })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": token_a }),
+        ))
         .await
         .unwrap();
 
@@ -269,7 +335,10 @@ async fn refresh_unknown_token_returns_401(pool: PgPool) {
     let app = build_app(test_state(pool));
 
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": "not-a-real-token" })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": "not-a-real-token" }),
+        ))
         .await
         .unwrap();
 
@@ -282,11 +351,14 @@ async fn logout_then_refresh_returns_401(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/register", json!({
-            "username": "alice",
-            "email": "alice@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
     let body = response_json(resp).await;
@@ -294,13 +366,19 @@ async fn logout_then_refresh_returns_401(pool: PgPool) {
 
     let resp = app
         .clone()
-        .oneshot(post_json("/auth/logout", json!({ "refresh_token": refresh_token.clone() })))
+        .oneshot(post_json(
+            "/auth/logout",
+            json!({ "refresh_token": refresh_token.clone() }),
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
     let resp = app
-        .oneshot(post_json("/auth/refresh", json!({ "refresh_token": refresh_token })))
+        .oneshot(post_json(
+            "/auth/refresh",
+            json!({ "refresh_token": refresh_token }),
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -312,7 +390,10 @@ async fn logout_unknown_token_is_idempotent_200(pool: PgPool) {
 
     // Logout must not leak whether a token exists: an unknown token still 200s.
     let resp = app
-        .oneshot(post_json("/auth/logout", json!({ "refresh_token": "not-a-real-token" })))
+        .oneshot(post_json(
+            "/auth/logout",
+            json!({ "refresh_token": "not-a-real-token" }),
+        ))
         .await
         .unwrap();
 
@@ -326,10 +407,13 @@ async fn login_wrong_password_returns_401(pool: PgPool) {
     register(&app, "alice", "alice@example.com", "secret123").await;
 
     let resp = app
-        .oneshot(post_json("/auth/login", json!({
-            "email": "alice@example.com",
-            "password": "wrongpassword",
-        })))
+        .oneshot(post_json(
+            "/auth/login",
+            json!({
+                "email": "alice@example.com",
+                "password": "wrongpassword",
+            }),
+        ))
         .await
         .unwrap();
 
@@ -341,10 +425,13 @@ async fn login_unknown_email_returns_404(pool: PgPool) {
     let app = build_app(test_state(pool));
 
     let resp = app
-        .oneshot(post_json("/auth/login", json!({
-            "email": "nobody@example.com",
-            "password": "secret123",
-        })))
+        .oneshot(post_json(
+            "/auth/login",
+            json!({
+                "email": "nobody@example.com",
+                "password": "secret123",
+            }),
+        ))
         .await
         .unwrap();
 

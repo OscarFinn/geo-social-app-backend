@@ -45,9 +45,18 @@ async fn upload_url_returns_presigned_put_for_post(pool: PgPool) {
     assert!(key.ends_with(".webp"), "webp extension: {key}");
 
     let upload_url = body["upload_url"].as_str().unwrap();
-    assert!(upload_url.contains("test-bucket"), "targets the bucket: {upload_url}");
-    assert!(upload_url.contains(key), "signs the generated key: {upload_url}");
-    assert!(upload_url.contains("X-Amz-Signature"), "is a signed URL: {upload_url}");
+    assert!(
+        upload_url.contains("test-bucket"),
+        "targets the bucket: {upload_url}"
+    );
+    assert!(
+        upload_url.contains(key),
+        "signs the generated key: {upload_url}"
+    );
+    assert!(
+        upload_url.contains("X-Amz-Signature"),
+        "is a signed URL: {upload_url}"
+    );
 
     let public_url = body["public_url"].as_str().unwrap();
     assert_eq!(public_url, format!("https://media.example.com/{key}"));

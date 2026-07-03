@@ -1,8 +1,8 @@
+use crate::social::models::Relationship;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use utoipa::{IntoParams, ToSchema};
-use crate::social::models::Relationship;
+use uuid::Uuid;
 
 /// Minimal identity projection — search results, friends list, request lists.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
@@ -53,8 +53,12 @@ pub struct UserSearchQuery {
     pub q: String,
 }
 
-fn default_limit() -> u32 { 50 }
-fn default_offset() -> u32 { 0 }
+fn default_limit() -> u32 {
+    50
+}
+fn default_offset() -> u32 {
+    0
+}
 
 #[derive(Deserialize, IntoParams)]
 pub struct UserPostsQuery {

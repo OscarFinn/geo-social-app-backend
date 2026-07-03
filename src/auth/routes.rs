@@ -1,17 +1,17 @@
-use axum::{extract::State, Json};
-use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::{
         db::{find_user_by_email, insert_user},
-        jwt::{encode_token, ACCESS_TOKEN_EXPIRY_SECS},
+        jwt::{ACCESS_TOKEN_EXPIRY_SECS, encode_token},
         models::{AuthResponse, LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest},
         password::{hash_password, verify_password},
-        session_db::{create_session, revoke_session, rotate_session, SessionKind},
+        session_db::{SessionKind, create_session, revoke_session, rotate_session},
         token::{generate_refresh_token, hash_refresh_token},
     },
     error::AppError,
     state::AppState,
 };
+use axum::{Json, extract::State};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()

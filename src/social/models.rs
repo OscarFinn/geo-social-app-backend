@@ -1,8 +1,8 @@
+use crate::users::models::UserCard;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use utoipa::ToSchema;
-use crate::users::models::UserCard;
+use uuid::Uuid;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, ToSchema)]
 #[serde(rename_all = "snake_case")]

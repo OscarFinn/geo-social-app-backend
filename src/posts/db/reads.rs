@@ -1,23 +1,29 @@
-use sqlx::{PgPool, QueryBuilder, Row};
-use uuid::Uuid;
-use h3o::Resolution;
-use crate::auth::middleware::Caller;
-use crate::error::AppError;
-use super::{
-    push_filter_conditions, push_friends_only_filter, push_is_friend_col, push_is_own_col,
-    push_own_or_in_range, push_post_select, push_readable_predicate, push_st_dwithin,
-    push_user_vote_col, push_visibility_filter,
-    DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
-};
 use super::super::geo::lat_lng_to_cells;
 use super::super::models::{
     DeletedPostSummary, DiscoveryCluster, PointStats, Post, PostFilter, PostImage, PostPoint,
     PostStats,
 };
+use super::{
+    DISCOVERY_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS, push_filter_conditions,
+    push_friends_only_filter, push_is_friend_col, push_is_own_col, push_own_or_in_range,
+    push_post_select, push_readable_predicate, push_st_dwithin, push_user_vote_col,
+    push_visibility_filter,
+};
+use crate::auth::middleware::Caller;
+use crate::error::AppError;
+use h3o::Resolution;
+use sqlx::{PgPool, QueryBuilder, Row};
+use uuid::Uuid;
 
 // ── Single post ───────────────────────────────────────────────────────────────
 
-pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller: Caller, lat: f64, lng: f64) -> Result<Post, AppError> {
+pub async fn get_post_by_id(
+    pool: &PgPool,
+    post_id: Uuid,
+    caller: Caller,
+    lat: f64,
+    lng: f64,
+) -> Result<Post, AppError> {
     let mut qb = QueryBuilder::new("");
     push_post_select(&mut qb, caller);
     qb.push(" WHERE p.id = ");
@@ -25,10 +31,13 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller: Caller, lat: f
     push_visibility_filter(&mut qb, caller);
     push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
 
-    qb.build_query_as().fetch_one(pool).await.map_err(|e| match e {
-        sqlx::Error::RowNotFound => AppError::NotFound,
-        e => AppError::Internal(e.into()),
-    })
+    qb.build_query_as()
+        .fetch_one(pool)
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => AppError::NotFound,
+            e => AppError::Internal(e.into()),
+        })
 }
 
 // ── Batch fetch by id ─────────────────────────────────────────────────────────
@@ -93,9 +102,12 @@ async fn aggregate_discovery_cells(
 
     // post_count is the public "busy-ness" signal. Counting only public/active/published
     // posts lets this match idx_posts_discovery_public for an index-only, no-sort scan.
-    let mut pub_qb = QueryBuilder::new("SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.h3_r9 = ANY(");
+    let mut pub_qb =
+        QueryBuilder::new("SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.h3_r9 = ANY(");
     pub_qb.push_bind(cells);
-    pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
+    pub_qb.push(
+        ") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL",
+    );
     push_filter_conditions(&mut pub_qb, filter);
     pub_qb.push(" GROUP BY p.h3_r9");
     let public: Vec<(String, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
@@ -112,7 +124,7 @@ async fn aggregate_discovery_cells(
     let friends: Vec<(String, i64)> = match caller {
         Caller::User(id) => {
             let mut fr_qb = QueryBuilder::new(
-                "SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = "
+                "SELECT p.h3_r9, COUNT(*) FROM posts p WHERE p.user_id IN (SELECT friend_id FROM friendships WHERE user_id = ",
             );
             fr_qb.push_bind(id);
             fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
@@ -126,7 +138,8 @@ async fn aggregate_discovery_cells(
     // Merge on the union of cells: a cell shows if it has public activity or friend activity.
     // The friend query returns all of the friends' cells, so restrict it to the given cells here.
     let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
-    let mut by_cell: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+    let mut by_cell: std::collections::HashMap<String, (i64, i64)> =
+        std::collections::HashMap::new();
     for (cell, count) in public {
         by_cell.entry(cell).or_insert((0, 0)).0 = count;
     }
@@ -153,9 +166,13 @@ pub async fn get_discovery_clusters(
     let by_cell = aggregate_discovery_cells(pool, &cells, filter, caller).await?;
     let mut clusters: Vec<DiscoveryCluster> = by_cell
         .into_iter()
-        .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster { cell_id, post_count, friend_count })
+        .map(|(cell_id, (post_count, friend_count))| DiscoveryCluster {
+            cell_id,
+            post_count,
+            friend_count,
+        })
         .collect();
-    clusters.sort_by(|a, b| b.post_count.cmp(&a.post_count));
+    clusters.sort_by_key(|c| std::cmp::Reverse(c.post_count));
     Ok((clusters, snapshot_at))
 }
 
@@ -165,6 +182,7 @@ pub async fn get_discovery_clusters(
 /// dropped out of range. Discovery counts are position-independent per cell, so an
 /// in-range cell only needs recounting when its content changed — keeping this far
 /// cheaper than re-tallying the whole ~800-cell disc on every move.
+#[allow(clippy::too_many_arguments)]
 pub async fn get_discovery_changed(
     pool: &PgPool,
     lat: f64,
@@ -174,7 +192,14 @@ pub async fn get_discovery_changed(
     since: chrono::DateTime<chrono::Utc>,
     filter: &PostFilter,
     caller: Caller,
-) -> Result<(Vec<DiscoveryCluster>, Vec<String>, chrono::DateTime<chrono::Utc>), AppError> {
+) -> Result<
+    (
+        Vec<DiscoveryCluster>,
+        Vec<String>,
+        chrono::DateTime<chrono::Utc>,
+    ),
+    AppError,
+> {
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
 
@@ -184,9 +209,21 @@ pub async fn get_discovery_changed(
     let prev_set: std::collections::HashSet<&str> = prev_cells.iter().map(String::as_str).collect();
 
     // Cells newly in range (movement), cells that dropped out, and the overlap.
-    let entered: Vec<String> = new_cells.iter().filter(|c| !prev_set.contains(c.as_str())).cloned().collect();
-    let removed_cell_ids: Vec<String> = prev_cells.iter().filter(|c| !new_set.contains(c.as_str())).cloned().collect();
-    let overlap: Vec<String> = new_cells.iter().filter(|c| prev_set.contains(c.as_str())).cloned().collect();
+    let entered: Vec<String> = new_cells
+        .iter()
+        .filter(|c| !prev_set.contains(c.as_str()))
+        .cloned()
+        .collect();
+    let removed_cell_ids: Vec<String> = prev_cells
+        .iter()
+        .filter(|c| !new_set.contains(c.as_str()))
+        .cloned()
+        .collect();
+    let overlap: Vec<String> = new_cells
+        .iter()
+        .filter(|c| prev_set.contains(c.as_str()))
+        .cloned()
+        .collect();
 
     // Overlap cells whose content changed since `since` — any access event (publish / delete /
     // visibility / restore) bumps access_at, so this catches every count-affecting change.
@@ -195,8 +232,13 @@ pub async fn get_discovery_changed(
     det_qb.push(") AND p.access_at > ");
     det_qb.push_bind(since);
     push_filter_conditions(&mut det_qb, filter);
-    let changed_overlap: Vec<String> = det_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("h3_r9")).collect();
+    let changed_overlap: Vec<String> = det_qb
+        .build()
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| r.get("h3_r9"))
+        .collect();
 
     // Count the union of entered + content-changed cells (the two sets are disjoint).
     let mut cells_to_count: Vec<String> = entered.clone();
@@ -207,15 +249,23 @@ pub async fn get_discovery_changed(
     // Entered cells: include only if non-empty (matches full discovery, which omits empty cells).
     for cell in entered {
         if let Some(&(post_count, friend_count)) = by_cell.get(&cell) {
-            changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
+            changed.push(DiscoveryCluster {
+                cell_id: cell,
+                post_count,
+                friend_count,
+            });
         }
     }
     // Content-changed cells: include even at 0/0 so the client zeroes out a cell whose last post left.
     for cell in changed_overlap {
         let (post_count, friend_count) = by_cell.get(&cell).copied().unwrap_or((0, 0));
-        changed.push(DiscoveryCluster { cell_id: cell, post_count, friend_count });
+        changed.push(DiscoveryCluster {
+            cell_id: cell,
+            post_count,
+            friend_count,
+        });
     }
-    changed.sort_by(|a, b| b.post_count.cmp(&a.post_count));
+    changed.sort_by_key(|c| std::cmp::Reverse(c.post_count));
 
     Ok((changed, removed_cell_ids, snapshot_at))
 }
@@ -235,7 +285,7 @@ pub async fn get_post_stats(
     qb.push(
         ", (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
          FROM posts p
-         WHERE p.id = ANY("
+         WHERE p.id = ANY(",
     );
     qb.push_bind(post_ids);
     qb.push(")");
@@ -306,8 +356,7 @@ pub async fn get_my_drafts(pool: &PgPool, user_id: Uuid) -> Result<Vec<Post>, Ap
 
 // ── Points feed ───────────────────────────────────────────────────────────────
 
-const POINTS_SELECT: &str =
-    "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
+const POINTS_SELECT: &str = "SELECT p.id, ST_Y(p.location) AS lat, ST_X(p.location) AS lng,
             p.h3_r9 AS cell, p.upvotes - p.downvotes AS score,
             p.published_at, p.visibility, p.post_type, ";
 
@@ -343,12 +392,15 @@ pub async fn get_post_points_full(
     push_visibility_filter(&mut qb, caller);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller); }
+    if friends_only {
+        push_friends_only_filter(&mut qb, caller);
+    }
 
     let points = qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
     Ok((points, snapshot_at))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn get_post_points_delta(
     pool: &PgPool,
     lat: f64,
@@ -374,9 +426,14 @@ pub async fn get_post_points_delta(
     upsert_qb.push_bind(since);
     upsert_qb.push(")");
     push_filter_conditions(&mut upsert_qb, filter);
-    if friends_only { push_friends_only_filter(&mut upsert_qb, caller); }
+    if friends_only {
+        push_friends_only_filter(&mut upsert_qb, caller);
+    }
 
-    let upserts = upsert_qb.build_query_as::<PostPoint>().fetch_all(pool).await?;
+    let upserts = upsert_qb
+        .build_query_as::<PostPoint>()
+        .fetch_all(pool)
+        .await?;
 
     // Tombstones: was in prev disc + changed since + no longer readable or in-range. The
     // "no longer readable" half reuses the shared predicate negated, so it can't drift from the
@@ -390,8 +447,13 @@ pub async fn get_post_points_delta(
     push_st_dwithin(&mut remove_qb, lat, lng, READABLE_RADIUS_M);
     remove_qb.push(")");
 
-    let removed_ids: Vec<Uuid> = remove_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("id")).collect();
+    let removed_ids: Vec<Uuid> = remove_qb
+        .build()
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| r.get("id"))
+        .collect();
 
     Ok((upserts, removed_ids, snapshot_at))
 }
@@ -411,20 +473,24 @@ pub async fn get_post_points_stats(
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
 
-    let mut qb = QueryBuilder::new(
-        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE true",
-    );
+    let mut qb =
+        QueryBuilder::new("SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE true");
     push_visibility_filter(&mut qb, caller);
     push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
     qb.push(" AND p.engagement_at > ").push_bind(since);
     push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter(&mut qb, caller); }
+    if friends_only {
+        push_friends_only_filter(&mut qb, caller);
+    }
 
     let stats = qb.build_query_as::<PointStats>().fetch_all(pool).await?;
     Ok((stats, snapshot_at))
 }
 
-pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {
+pub async fn get_my_deleted_posts(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<DeletedPostSummary>, AppError> {
     sqlx::query_as::<_, DeletedPostSummary>(
         "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
                 p.pinned_at, p.deleted_at
@@ -434,7 +500,8 @@ pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<De
            AND p.deleted_at > now() - make_interval(days => $2)
          ORDER BY p.deleted_at DESC",
     )
-    .bind(user_id).bind(SOFT_DELETE_DAYS)
+    .bind(user_id)
+    .bind(SOFT_DELETE_DAYS)
     .fetch_all(pool)
     .await
     .map_err(Into::into)

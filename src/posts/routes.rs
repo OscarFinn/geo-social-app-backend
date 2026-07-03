@@ -1,33 +1,32 @@
-use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
-    Json,
-};
-use uuid::Uuid;
-use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::{
-    auth::middleware::{AuthUser, Caller},
-    common::{validate_coords, IdResponse},
-    error::AppError,
-    state::AppState,
-};
 use super::{
     db::{
         apply_vote, delete_post, edit_post, get_discovery_changed, get_discovery_clusters,
-        get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_images_by_ids, get_post_points_delta, get_post_points_full,
-        get_post_points_stats, get_post_stats, get_posts_by_ids, hard_delete_post, insert_post,
-        publish_draft, remove_vote, restore_post,
+        get_my_deleted_posts, get_my_drafts, get_my_posts, get_post_by_id, get_post_images_by_ids,
+        get_post_points_delta, get_post_points_full, get_post_points_stats, get_post_stats,
+        get_posts_by_ids, hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
     },
     models::{
         CreatePostRequest, DeletedPostSummary, DiscoveryChangedQuery, DiscoveryChangedResponse,
-        DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery,
-        MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsChangedQuery, PointsDeltaResponse, PointsFullResponse, PointsQuery, PointsStatsQuery,
-        PointsStatsResponse, PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
+        DiscoveryQuery, DiscoveryResponse, EditPostRequest, GetPostQuery, MAX_BY_IDS,
+        MAX_POINT_IMAGES, MyPostsQuery, PointsChangedQuery, PointsDeltaResponse,
+        PointsFullResponse, PointsQuery, PointsStatsQuery, PointsStatsResponse, Post, PostFilter,
+        PostImagesRequest, PostImagesResponse, PostStats, PostsByIdsRequest, PostsByIdsResponse,
         StatsQuery, VoteRequest,
     },
 };
+use crate::{
+    auth::middleware::{AuthUser, Caller},
+    common::{IdResponse, validate_coords},
+    error::AppError,
+    state::AppState,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -50,13 +49,14 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(my_drafts))
 }
 
-
 fn parse_months(raw: &str) -> Result<Vec<i32>, AppError> {
     raw.split(',')
         .map(|s| {
-            let m: i32 = s.trim().parse()
+            let m: i32 = s
+                .trim()
+                .parse()
                 .map_err(|_| AppError::BadRequest(format!("invalid month '{s}'")))?;
-            if m < 1 || m > 12 {
+            if !(1..=12).contains(&m) {
                 return Err(AppError::BadRequest(format!("month {m} out of range 1–12")));
             }
             Ok(m)
@@ -95,7 +95,9 @@ async fn create_post(
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
     if body.body.chars().count() > 1000 {
-        return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+        return Err(AppError::BadRequest(
+            "body cannot exceed 1000 characters".into(),
+        ));
     }
     let post_id = insert_post(
         &state.pool,
@@ -132,8 +134,12 @@ async fn discovery(
 ) -> Result<Json<DiscoveryResponse>, AppError> {
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
-    let (clusters, snapshot_at) = get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, caller).await?;
-    Ok(Json(DiscoveryResponse { clusters, snapshot_at }))
+    let (clusters, snapshot_at) =
+        get_discovery_clusters(&state.pool, params.lat, params.lng, &filter, caller).await?;
+    Ok(Json(DiscoveryResponse {
+        clusters,
+        snapshot_at,
+    }))
 }
 
 /// Discovery delta — cells newly in range or whose count changed since the last poll,
@@ -159,13 +165,20 @@ async fn discovery_changed(
     let filter = build_filter(params.from, params.to, params.months)?;
     let (changed, removed_cell_ids, snapshot_at) = get_discovery_changed(
         &state.pool,
-        params.lat, params.lng,
-        params.prev_lat, params.prev_lng,
+        params.lat,
+        params.lng,
+        params.prev_lat,
+        params.prev_lng,
         params.since,
         &filter,
         caller,
-    ).await?;
-    Ok(Json(DiscoveryChangedResponse { changed, removed_cell_ids, snapshot_at }))
+    )
+    .await?;
+    Ok(Json(DiscoveryChangedResponse {
+        changed,
+        removed_cell_ids,
+        snapshot_at,
+    }))
 }
 
 /// Bulk engagement stats for a set of posts (votes, comment counts). Open to guests; a guest's
@@ -186,9 +199,14 @@ async fn stats(
     caller: Caller,
     Query(params): Query<StatsQuery>,
 ) -> Result<Json<Vec<PostStats>>, AppError> {
-    let ids: Vec<uuid::Uuid> = params.ids
+    let ids: Vec<uuid::Uuid> = params
+        .ids
         .split(',')
-        .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
+        .map(|s| {
+            s.trim()
+                .parse()
+                .map_err(|_| AppError::BadRequest(format!("invalid id '{s}'")))
+        })
         .collect::<Result<_, _>>()?;
     let result = get_post_stats(&state.pool, &ids, caller).await?;
     Ok(Json(result))
@@ -456,9 +474,18 @@ async fn points(
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let (points, snapshot_at) = get_post_points_full(
-        &state.pool, params.lat, params.lng, &filter, params.friends_only, caller,
-    ).await?;
-    Ok(Json(PointsFullResponse { points, snapshot_at }))
+        &state.pool,
+        params.lat,
+        params.lng,
+        &filter,
+        params.friends_only,
+        caller,
+    )
+    .await?;
+    Ok(Json(PointsFullResponse {
+        points,
+        snapshot_at,
+    }))
 }
 
 /// Delta update for the readable-disc point set since the last full fetch. Open to guests.
@@ -483,14 +510,21 @@ async fn points_changed(
     let filter = build_filter(params.from, params.to, params.months)?;
     let (upserts, removed_ids, snapshot_at) = get_post_points_delta(
         &state.pool,
-        params.lat, params.lng,
-        params.prev_lat, params.prev_lng,
+        params.lat,
+        params.lng,
+        params.prev_lat,
+        params.prev_lng,
         params.since,
         &filter,
         params.friends_only,
         caller,
-    ).await?;
-    Ok(Json(PointsDeltaResponse { upserts, removed_ids, snapshot_at }))
+    )
+    .await?;
+    Ok(Json(PointsDeltaResponse {
+        upserts,
+        removed_ids,
+        snapshot_at,
+    }))
 }
 
 /// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;
@@ -514,7 +548,9 @@ async fn posts_by_ids(
 ) -> Result<Json<PostsByIdsResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
     if body.ids.len() > MAX_BY_IDS {
-        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_BY_IDS}")));
+        return Err(AppError::BadRequest(format!(
+            "ids must not exceed {MAX_BY_IDS}"
+        )));
     }
     body.ids.sort_unstable();
     body.ids.dedup();
@@ -544,7 +580,9 @@ async fn point_images(
 ) -> Result<Json<PostImagesResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
     if body.ids.len() > MAX_POINT_IMAGES {
-        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_POINT_IMAGES}")));
+        return Err(AppError::BadRequest(format!(
+            "ids must not exceed {MAX_POINT_IMAGES}"
+        )));
     }
     body.ids.sort_unstable();
     body.ids.dedup();
@@ -572,7 +610,14 @@ async fn points_stats(
     validate_coords(params.lat, params.lng)?;
     let filter = build_filter(params.from, params.to, params.months)?;
     let (stats, snapshot_at) = get_post_points_stats(
-        &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, caller,
-    ).await?;
+        &state.pool,
+        params.lat,
+        params.lng,
+        params.since,
+        &filter,
+        params.friends_only,
+        caller,
+    )
+    .await?;
     Ok(Json(PointsStatsResponse { stats, snapshot_at }))
 }

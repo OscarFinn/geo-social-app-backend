@@ -1,7 +1,7 @@
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use crate::error::AppError;
+use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use crate::error::AppError;
 
 const TOKEN_EXPIRY_MINUTES: i64 = 15;
 pub const ACCESS_TOKEN_EXPIRY_SECS: u32 = (TOKEN_EXPIRY_MINUTES * 60) as u32;

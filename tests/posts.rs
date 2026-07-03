@@ -132,7 +132,10 @@ async fn get_post_returns_correct_data(pool: PgPool) {
         ))
         .await
         .unwrap();
-    let post_id = response_json(create_resp).await["id"].as_str().unwrap().to_string();
+    let post_id = response_json(create_resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let resp = app
         .oneshot(authed_get(
             &format!("/posts/{post_id}?lat={LONDON_LAT}&lng={LONDON_LNG}"),
@@ -152,7 +155,9 @@ async fn get_post_not_found(pool: PgPool) {
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
     let resp = app
         .oneshot(authed_get(
-            &format!("/posts/00000000-0000-0000-0000-000000000000?lat={LONDON_LAT}&lng={LONDON_LNG}"),
+            &format!(
+                "/posts/00000000-0000-0000-0000-000000000000?lat={LONDON_LAT}&lng={LONDON_LNG}"
+            ),
             &token,
         ))
         .await
@@ -273,7 +278,10 @@ async fn unvote_requires_auth(pool: PgPool) {
     let token = register(&app, "alice", "alice@example.com", "secret123").await;
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
     let resp = app
-        .oneshot(authed_delete(&format!("/posts/{post_id}/vote"), "bad-token"))
+        .oneshot(authed_delete(
+            &format!("/posts/{post_id}/vote"),
+            "bad-token",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -371,7 +379,12 @@ async fn discovery_returns_clusters(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(!response_json(resp).await["clusters"].as_array().unwrap().is_empty());
+    assert!(
+        !response_json(resp).await["clusters"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ── Soft delete ───────────────────────────────────────────────────────────────
@@ -539,7 +552,10 @@ async fn permanent_delete_removes_post(pool: PgPool) {
         .unwrap();
     let perm = app
         .clone()
-        .oneshot(authed_delete(&format!("/posts/{post_id}/permanent"), &token))
+        .oneshot(authed_delete(
+            &format!("/posts/{post_id}/permanent"),
+            &token,
+        ))
         .await
         .unwrap();
     assert_eq!(perm.status(), StatusCode::NO_CONTENT);
@@ -548,10 +564,7 @@ async fn permanent_delete_removes_post(pool: PgPool) {
         .oneshot(authed_get("/me/posts/deleted", &token))
         .await
         .unwrap();
-    assert_eq!(
-        response_json(del_resp).await.as_array().unwrap().len(),
-        0
-    );
+    assert_eq!(response_json(del_resp).await.as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test]
@@ -561,7 +574,10 @@ async fn permanent_delete_requires_soft_delete_first(pool: PgPool) {
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
     // Attempt to hard-delete an active post — should be rejected.
     let resp = app
-        .oneshot(authed_delete(&format!("/posts/{post_id}/permanent"), &token))
+        .oneshot(authed_delete(
+            &format!("/posts/{post_id}/permanent"),
+            &token,
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -640,10 +656,7 @@ async fn me_posts_only_returns_own_posts(pool: PgPool) {
     create_post(&app, &alice, LONDON_LAT, LONDON_LNG).await;
     create_post(&app, &alice, LONDON_LAT, LONDON_LNG).await;
     create_post(&app, &bob, LONDON_LAT, LONDON_LNG).await;
-    let resp = app
-        .oneshot(authed_get("/me/posts", &alice))
-        .await
-        .unwrap();
+    let resp = app.oneshot(authed_get("/me/posts", &alice)).await.unwrap();
     assert_eq!(response_json(resp).await.as_array().unwrap().len(), 2);
 }
 
@@ -741,19 +754,36 @@ async fn get_stats_user_vote_is_per_caller(pool: PgPool) {
     let bob = register(&app, "bob", "bob@example.com", "secret123").await;
     let post_id = create_post(&app, &alice, LONDON_LAT, LONDON_LNG).await;
     app.clone()
-        .oneshot(authed_post(&format!("/posts/{post_id}/vote"), json!({ "direction": "up" }), &alice))
-        .await.unwrap();
+        .oneshot(authed_post(
+            &format!("/posts/{post_id}/vote"),
+            json!({ "direction": "up" }),
+            &alice,
+        ))
+        .await
+        .unwrap();
     app.clone()
-        .oneshot(authed_post(&format!("/posts/{post_id}/vote"), json!({ "direction": "down" }), &bob))
-        .await.unwrap();
+        .oneshot(authed_post(
+            &format!("/posts/{post_id}/vote"),
+            json!({ "direction": "down" }),
+            &bob,
+        ))
+        .await
+        .unwrap();
     // Each caller sees their own vote, not the other's.
     let alice_stats = response_json(
-        app.clone().oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &alice)).await.unwrap()
-    ).await;
+        app.clone()
+            .oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &alice))
+            .await
+            .unwrap(),
+    )
+    .await;
     assert_eq!(alice_stats[0]["user_vote"], "up");
     let bob_stats = response_json(
-        app.oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &bob)).await.unwrap()
-    ).await;
+        app.oneshot(authed_get(&format!("/posts/stats?ids={post_id}"), &bob))
+            .await
+            .unwrap(),
+    )
+    .await;
     assert_eq!(bob_stats[0]["user_vote"], "down");
 }
 
@@ -786,7 +816,10 @@ async fn get_stats_handles_multiple_post_ids(pool: PgPool) {
     let id_a = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
     let id_b = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
     let resp = app
-        .oneshot(authed_get(&format!("/posts/stats?ids={id_a},{id_b}"), &token))
+        .oneshot(authed_get(
+            &format!("/posts/stats?ids={id_a},{id_b}"),
+            &token,
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
