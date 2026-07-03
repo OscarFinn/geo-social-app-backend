@@ -7,7 +7,7 @@ fn default_limit() -> u32 { 50 }
 fn default_offset() -> u32 { 0 }
 
 
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "post_type", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum PostType {
