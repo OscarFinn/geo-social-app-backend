@@ -6,7 +6,7 @@ use super::models::PostFilter;
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
-/// Far-layer settling radius for `/map`'s heat/patina layer. Intentionally wide (5 km) for now to
+/// Far-layer settling radius for `/map`'s pulse/patina layer. Intentionally wide (5 km) for now to
 /// load-test the far aggregation at its heaviest cell count; production will cut this to a
 /// near-edge glow radius once the query cost is characterised at scale.
 pub const MAP_FAR_RADIUS_M: f64 = 5000.0;

@@ -363,15 +363,15 @@ pub async fn get_post_points_stats(
 /// resolved to its `u64` wire form).
 #[derive(Default)]
 pub struct FarCellAgg {
-    pub heat: u8,
+    pub pulse: u8,
     pub patina: u8,
     pub friend_ids: Vec<Uuid>,
 }
 
-/// Far-layer **heat** — how lively a cell is *right now*. Placeholder: recent (last-7-day) post
-/// count, log-scaled to a `u8`. Edit *this* function when tuning heat (time-decay, unique-user
+/// Far-layer **pulse** — how lively a cell is *right now*. Placeholder: recent (last-7-day) post
+/// count, log-scaled to a `u8`. Edit *this* function when tuning pulse (time-decay, unique-user
 /// weighting).
-fn heat(recent_posts: i64) -> u8 {
+fn pulse(recent_posts: i64) -> u8 {
     log_bucket(recent_posts)
 }
 
@@ -381,19 +381,19 @@ fn patina(total_posts: i64) -> u8 {
     log_bucket(total_posts)
 }
 
-/// Shared placeholder curve behind [`heat`] and [`patina`]: raw `count → u8`, log-scaled. Only the
+/// Shared placeholder curve behind [`pulse`] and [`patina`]: raw `count → u8`, log-scaled. Only the
 /// shape the two happen to share *today* — they're expected to diverge once tuned, so edit them,
 /// not this.
 fn log_bucket(n: i64) -> u8 {
     (24.0 * ((1 + n.max(0)) as f64).log2()).round().min(255.0) as u8
 }
 
-/// Per-cell heat/patina + friend-post aggregation for the `/map` far layer, over a given cell
+/// Per-cell pulse/patina + friend-post aggregation for the `/map` far layer, over a given cell
 /// set. Two independent queries merged in Rust rather than one join, because they have different
 /// shapes and different cost profiles:
 ///
-/// - **Public signal** (heat/patina): counts public, active, published posts per cell — both
-///   all-time (`patina`) and last-7-days (`heat`) — restricted to `cells` directly in SQL so it
+/// - **Public signal** (pulse/patina): counts public, active, published posts per cell — both
+///   all-time (`patina`) and last-7-days (`pulse`) — restricted to `cells` directly in SQL so it
 ///   can use a covering index and stay index-only.
 /// - **Friend signal**: which friends have posted where (public or friends-tier, never private),
 ///   for the tap-to-see-friends list. Driven from the prefetched `friends` id list (shared with the
@@ -402,7 +402,7 @@ fn log_bucket(n: i64) -> u8 {
 ///   friend, which is the same query-plan trap the discovery endpoint hit; fetching the friends'
 ///   (small) post set unfiltered and dropping out-of-cell-set rows in the Rust merge avoids it. An
 ///   empty `friends` list (a guest, or a user with no friends) yields no friend rows, so this half
-///   is empty and only the public heat/patina shows.
+///   is empty and only the public pulse/patina shows.
 ///
 /// No `PostFilter` here — `/map` filtering (from/to/months/friends_only) is deliberately parked
 /// for a later design pass; this aggregation is always unfiltered.
@@ -442,7 +442,7 @@ pub async fn get_map_far(
     let mut by_cell: HashMap<String, FarCellAgg> = HashMap::new();
     for (cell, total, recent) in public {
         let entry = by_cell.entry(cell).or_default();
-        entry.heat = heat(recent);
+        entry.pulse = pulse(recent);
         entry.patina = patina(total);
     }
     for (cell, user_id) in friend_posts {
@@ -512,7 +512,7 @@ pub async fn get_map_far_delta(
     let far_cells: Vec<FarCell> = by_cell
         .into_iter()
         .map(|(cell, agg)| {
-            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
+            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 

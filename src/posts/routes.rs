@@ -469,7 +469,7 @@ async fn points_stats(
 }
 
 /// Unified map-state full load: the near (readable-disc) point layer plus the far (abstract
-/// heat/patina) cell layer, from one position and one snapshot. Encoded as a tagged-section
+/// pulse/patina) cell layer, from one position and one snapshot. Encoded as a tagged-section
 /// binary payload (version 4) — see [`encode_map`]. Open to guests.
 ///
 /// Filtering (`from`/`to`/months`/`friends_only`) is deliberately out of scope here — the near
@@ -518,7 +518,7 @@ async fn map(
         let cells = by_cell
             .into_iter()
             .map(|(cell, agg)| {
-                Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, heat: agg.heat, patina: agg.patina, friend_ids: agg.friend_ids })
+                Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
             })
             .collect::<Result<Vec<_>, AppError>>()?;
         Some(cells)

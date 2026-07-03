@@ -121,18 +121,18 @@ pub fn encode_points_stats(stats: &mut [PointStats], snapshot_at: DateTime<Utc>)
 
 // ── /map (version 4) ──────────────────────────────────────────────────────────
 
-/// One far-layer cell aggregate: an abstract heat/patina signal plus the friends who've posted
+/// One far-layer cell aggregate: an abstract pulse/patina signal plus the friends who've posted
 /// there. Carries no position — the client derives the cell's centroid from `cell_id` via its own
 /// H3 module.
 #[derive(Debug, Clone)]
 pub struct FarCell {
     pub cell_id: u64,
-    pub heat: u8,
+    pub pulse: u8,
     pub patina: u8,
     pub friend_ids: Vec<Uuid>,
 }
 
-/// Builds the `FAR_CELLS` section body: CSR-encoded columns (`cell_id u64 | heat u8 | patina u8
+/// Builds the `FAR_CELLS` section body: CSR-encoded columns (`cell_id u64 | pulse u8 | patina u8
 /// | friend_off u32`, one row per cell, cells sorted ascending by `cell_id`) followed by the flat
 /// friend-uuid tail. `friend_off[i]` is the prefix-sum start offset into the flat tail for cell
 /// `i`; the implicit `friend_off[n] = total_friends` end is recovered from the tail's length, so
@@ -147,8 +147,8 @@ fn encode_far_cells(mut cells: Vec<FarCell>) -> (u32, Vec<u8>) {
 
     // cell_id column
     w.write_column(&cells, |w, c| w.write_u64(c.cell_id));
-    // heat column
-    w.write_column(&cells, |w, c| w.write_u8(c.heat));
+    // pulse column
+    w.write_column(&cells, |w, c| w.write_u8(c.pulse));
     // patina column
     w.write_column(&cells, |w, c| w.write_u8(c.patina));
     // friend_off column — prefix sum of friend counts up to (not including) this cell
@@ -351,7 +351,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq)]
     struct DecodedCell {
         cell_id: u64,
-        heat: u8,
+        pulse: u8,
         patina: u8,
         friend_ids: Vec<Uuid>,
     }
@@ -493,7 +493,7 @@ mod tests {
         let mut r = ColumnReader::new(body);
 
         let cell_ids: Vec<u64> = (0..n).map(|_| r.read_u64()).collect();
-        let heats: Vec<u8> = (0..n).map(|_| r.read_u8()).collect();
+        let pulses: Vec<u8> = (0..n).map(|_| r.read_u8()).collect();
         let patinas: Vec<u8> = (0..n).map(|_| r.read_u8()).collect();
         let friend_offs: Vec<u32> = (0..n).map(|_| r.read_u32()).collect();
 
@@ -514,7 +514,7 @@ mod tests {
                 let end = if i + 1 < n { friend_offs[i + 1] as usize } else { total_friends as usize };
                 DecodedCell {
                     cell_id: cell_ids[i],
-                    heat: heats[i],
+                    pulse: pulses[i],
                     patina: patinas[i],
                     friend_ids: friend_tail[start..end].to_vec(),
                 }
@@ -741,8 +741,8 @@ mod tests {
         // Deliberately out of cell-id order and with one empty-friend cell, to verify both the
         // cell sort and the CSR offset math (including the zero-friend edge case).
         let far = Some(vec![
-            FarCell { cell_id: 200, heat: 10, patina: 20, friend_ids: vec![] },
-            FarCell { cell_id: 100, heat: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
+            FarCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] },
+            FarCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
         ]);
 
         let buf = encode_map(base_lat, base_lng, snapshot_at, &mut near, far);
@@ -775,8 +775,8 @@ mod tests {
         // including cell 200's zero-friend edge case.
         let far = decoded.far.expect("far section present");
         assert_eq!(far.len(), 2);
-        assert_eq!(far[0], DecodedCell { cell_id: 100, heat: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
-        assert_eq!(far[1], DecodedCell { cell_id: 200, heat: 10, patina: 20, friend_ids: vec![] });
+        assert_eq!(far[0], DecodedCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
+        assert_eq!(far[1], DecodedCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] });
     }
 
     /// The first (movement) `/map/delta` call: all four sections present, each decoding to the
@@ -804,8 +804,8 @@ mod tests {
         let friend_2 = uuid!("00000000-0000-0000-0000-0000000000f2");
         // Out of cell-id order + a zero-friend cell, to verify the cell sort and CSR offsets.
         let far = Some(vec![
-            FarCell { cell_id: 200, heat: 10, patina: 20, friend_ids: vec![] },
-            FarCell { cell_id: 100, heat: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
+            FarCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] },
+            FarCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
         ]);
         let removed_cells = Some(vec![300u64, 100, 200]);
 
@@ -828,8 +828,8 @@ mod tests {
         // FAR_CELLS — cell-id sorted (100, 200), CSR offsets recover each friend slice.
         let far = decoded.far.expect("far section present");
         assert_eq!(far.len(), 2);
-        assert_eq!(far[0], DecodedCell { cell_id: 100, heat: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
-        assert_eq!(far[1], DecodedCell { cell_id: 200, heat: 10, patina: 20, friend_ids: vec![] });
+        assert_eq!(far[0], DecodedCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
+        assert_eq!(far[1], DecodedCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] });
 
         // REMOVED_CELLS — sorted ascending.
         assert_eq!(decoded.removed_cells, Some(vec![100, 200, 300]));
@@ -1016,19 +1016,19 @@ mod tests {
                 })
         }
 
-        /// A far cell with random heat/patina and 0-6 friend ids, `cell_id` left at whatever the
+        /// A far cell with random pulse/patina and 0-6 friend ids, `cell_id` left at whatever the
         /// tuple draws — the caller (a world generator) is responsible for assigning distinct ids.
         fn far_cell_strategy() -> impl Strategy<Value = FarCell> {
             (
-                any::<u64>(), 
-                any::<u8>(), 
-                any::<u8>(), 
+                any::<u64>(),
+                any::<u8>(),
+                any::<u8>(),
                 proptest::collection::vec(any::<u128>(), 0..=6)
             )
                 .prop_map(
-                |(cell_id, heat, patina, friend_seeds)| FarCell {
+                |(cell_id, pulse, patina, friend_seeds)| FarCell {
                     cell_id,
-                    heat,
+                    pulse,
                     patina,
                     friend_ids: friend_seeds.into_iter().map(Uuid::from_u128).collect(),
                 },
@@ -1058,12 +1058,12 @@ mod tests {
                     Just(Op::Deleted),
                 ],
             )
-                .prop_map(|(heat, patina_a, patina_b, friend_seeds, op)| {
+                .prop_map(|(pulse, patina_a, patina_b, friend_seeds, op)| {
                     let friend_ids: Vec<Uuid> = friend_seeds.into_iter().map(Uuid::from_u128).collect();
-                    let far_cell_a = FarCell { cell_id: 0, heat, patina: patina_a, friend_ids: friend_ids.clone() };
+                    let far_cell_a = FarCell { cell_id: 0, pulse, patina: patina_a, friend_ids: friend_ids.clone() };
                     // `far_cell_b` differs only in patina — the far value a delta revises when a post
                     // add/delete re-aggregates the cell. The op decides the bucket.
-                    let far_cell_b = FarCell { cell_id: 0, heat, patina: patina_b, friend_ids };
+                    let far_cell_b = FarCell { cell_id: 0, pulse, patina: patina_b, friend_ids };
                     FarCellDelta { far_cell_a, far_cell_b, op }
                 })
         }
@@ -1204,7 +1204,7 @@ mod tests {
         /// True iff `decoded` carries the same cell as `expected` — `friend_ids` compared as a
         /// multiset (friends within a cell are unique, but wire order isn't guaranteed).
         fn cells_match(decoded: &DecodedCell, expected: &FarCell) -> bool {
-            if decoded.cell_id != expected.cell_id || decoded.heat != expected.heat || decoded.patina != expected.patina {
+            if decoded.cell_id != expected.cell_id || decoded.pulse != expected.pulse || decoded.patina != expected.patina {
                 return false;
             }
             let mut a = decoded.friend_ids.clone();
