@@ -149,5 +149,7 @@ Keep `--release` consistent across before/after (debug vs release skews everythi
 ## Files
 - `bench.sh` — one-shot baseline across every endpoint above; writes to `results/<stamp>/`.
 - `discovery-sweep.sh` — discovery-only concurrency sweep (c=1/4/20 by default).
+- `signals-sweep.sh` — bench_signals (far-cell pulse/patina behaviour + calibration); DB-only, no
+  server/token setup.
 - `TEMPLATE.md` — copy per experiment.
 - `<path>-<name>.md` — one per experiment (e.g. `feed-baseline.md`, `feed-lateral-join.md`).
