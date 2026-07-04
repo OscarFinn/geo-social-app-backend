@@ -29,6 +29,16 @@ pub(crate) fn cell_id_to_u64(cell: &str) -> Result<u64, AppError> {
         .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid H3 cell '{cell}'")))
 }
 
+/// The `(lat, lng)` centroid, in degrees, of an H3 cell-id string — the inverse of the
+/// coordinate→cell mapping. Lets a caller place content dead-centre of a known cell.
+pub fn cell_center(cell: &str) -> Result<(f64, f64), AppError> {
+    let idx: CellIndex = cell
+        .parse()
+        .map_err(|_| AppError::Internal(anyhow::anyhow!("invalid H3 cell '{cell}'")))?;
+    let ll = LatLng::from(idx);
+    Ok((ll.lat(), ll.lng()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,6 +11,7 @@ use super::{
     MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
 };
 use std::collections::HashMap;
+use super::super::far_signals::{self, AuthorMarks, PatinaInputs, PulseInputs};
 use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
 use super::super::points_codec::{FarCell, NearPoint};
 use super::super::models::{
@@ -368,33 +369,17 @@ pub struct FarCellAgg {
     pub friend_ids: Vec<Uuid>,
 }
 
-/// Far-layer **pulse** — how lively a cell is *right now*. Placeholder: recent (last-7-day) post
-/// count, log-scaled to a `u8`. Edit *this* function when tuning pulse (time-decay, unique-user
-/// weighting).
-fn pulse(recent_posts: i64) -> u8 {
-    log_bucket(recent_posts)
-}
-
-/// Far-layer **patina** — a cell's accumulated, age-agnostic *presence*. Placeholder: all-time post
-/// count, log-scaled to a `u8`. Edit *this* function when tuning patina (unique-user weighting).
-fn patina(total_posts: i64) -> u8 {
-    log_bucket(total_posts)
-}
-
-/// Shared placeholder curve behind [`pulse`] and [`patina`]: raw `count → u8`, log-scaled. Only the
-/// shape the two happen to share *today* — they're expected to diverge once tuned, so edit them,
-/// not this.
-fn log_bucket(n: i64) -> u8 {
-    (24.0 * ((1 + n.max(0)) as f64).log2()).round().min(255.0) as u8
-}
-
 /// Per-cell pulse/patina + friend-post aggregation for the `/map` far layer, over a given cell
-/// set. Two independent queries merged in Rust rather than one join, because they have different
+/// set. Three independent queries merged in Rust rather than one join, because they have different
 /// shapes and different cost profiles:
 ///
-/// - **Public signal** (pulse/patina): counts public, active, published posts per cell — both
-///   all-time (`patina`) and last-7-days (`pulse`) — restricted to `cells` directly in SQL so it
-///   can use a covering index and stay index-only.
+/// - **Cell stats**: per-cell counts (`total`, `last_24h`, `last_7d`, `active_months`,
+///   `weeks_since_first`) over public, active, published posts — restricted to `cells` directly in
+///   SQL so it can use a covering index and stay index-only. Feeds [`far_signals::pulse`] via
+///   [`PulseInputs`].
+/// - **Author marks**: per-(cell, author) post/upvote totals over the same post set, feeding
+///   [`far_signals::patina`] via [`PatinaInputs`] — a cell's `distinct_authors` and per-author log
+///   caps both come from grouping these rows by cell.
 /// - **Friend signal**: which friends have posted where (public or friends-tier, never private),
 ///   for the tap-to-see-friends list. Driven from the prefetched `friends` id list (shared with the
 ///   near layer by the caller) instead of the cell array — deliberately **not** filtered by the cell
@@ -403,6 +388,10 @@ fn log_bucket(n: i64) -> u8 {
 ///   (small) post set unfiltered and dropping out-of-cell-set rows in the Rust merge avoids it. An
 ///   empty `friends` list (a guest, or a user with no friends) yields no friend rows, so this half
 ///   is empty and only the public pulse/patina shows.
+///
+/// A cell with no public rows but a friend post still surfaces (today's friend-overlay-only
+/// behaviour) — its `PulseInputs`/`PatinaInputs` are simply empty, which the formulas already
+/// quantise to `0` without any special-casing here.
 ///
 /// No `PostFilter` here — `/map` filtering (from/to/months/friends_only) is deliberately parked
 /// for a later design pass; this aggregation is always unfiltered.
@@ -417,16 +406,28 @@ pub async fn get_map_far(
         return Ok(HashMap::new());
     }
 
-    let mut pub_qb = QueryBuilder::new(
-        "SELECT p.h3_r9,
+    let mut stats_qb = QueryBuilder::new(
+        "SELECT h3_r9,
                 COUNT(*) AS total,
-                COUNT(*) FILTER (WHERE p.published_at > now() - interval '7 days') AS recent
-         FROM posts p WHERE p.h3_r9 = ANY(",
+                COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS last_24h,
+                COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS last_7d,
+                COUNT(DISTINCT date_trunc('month', published_at)) AS active_months,
+                (EXTRACT(EPOCH FROM (now() - MIN(published_at))) / 604800.0)::float8 AS weeks_since_first
+         FROM posts WHERE h3_r9 = ANY(",
     );
-    pub_qb.push_bind(cells);
-    pub_qb.push(") AND p.visibility = 'public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL");
-    pub_qb.push(" GROUP BY p.h3_r9");
-    let public: Vec<(String, i64, i64)> = pub_qb.build_query_as().fetch_all(pool).await?;
+    stats_qb.push_bind(cells);
+    stats_qb.push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
+    stats_qb.push(" GROUP BY h3_r9");
+    let cell_stats: Vec<(String, i64, i64, i64, i64, f64)> = stats_qb.build_query_as().fetch_all(pool).await?;
+
+    let mut marks_qb = QueryBuilder::new(
+        "SELECT h3_r9, user_id, COUNT(*) AS posts, SUM(upvotes) AS upvotes
+         FROM posts WHERE h3_r9 = ANY(",
+    );
+    marks_qb.push_bind(cells);
+    marks_qb.push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
+    marks_qb.push(" GROUP BY h3_r9, user_id");
+    let author_marks: Vec<(String, Uuid, i64, i64)> = marks_qb.build_query_as().fetch_all(pool).await?;
 
     // Friend posts by cell, from the prefetched id list. An empty `friends` slice yields
     // `= ANY('{}')`, which matches no rows — the correct empty overlay for a guest.
@@ -437,13 +438,29 @@ pub async fn get_map_far(
     fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
     let friend_posts: Vec<(String, Uuid)> = fr_qb.build_query_as().fetch_all(pool).await?;
 
+    // Group author marks by cell so each cell's `distinct_authors` and per-author terms are ready
+    // to hand to `PatinaInputs` below.
+    let mut marks_by_cell: HashMap<String, Vec<AuthorMarks>> = HashMap::new();
+    for (cell, _user_id, posts, upvotes) in author_marks {
+        marks_by_cell.entry(cell).or_default().push(AuthorMarks { posts, upvotes });
+    }
+
     // Merge on the union of cells: a cell shows if it has public activity or a friend post.
     let cell_set: std::collections::HashSet<&str> = cells.iter().map(String::as_str).collect();
     let mut by_cell: HashMap<String, FarCellAgg> = HashMap::new();
-    for (cell, total, recent) in public {
+    for (cell, total, last_24h, last_7d, active_months, weeks_since_first) in cell_stats {
+        let authors = marks_by_cell.remove(&cell).unwrap_or_default();
+        let pulse_inputs = PulseInputs {
+            velocity: last_24h,
+            momentum: last_7d,
+            distinct_authors: authors.len() as i64,
+            total,
+            weeks_since_first,
+        };
+        let patina_inputs = PatinaInputs { authors, active_months };
         let entry = by_cell.entry(cell).or_default();
-        entry.pulse = pulse(recent);
-        entry.patina = patina(total);
+        entry.pulse = far_signals::pulse(&pulse_inputs);
+        entry.patina = far_signals::patina(&patina_inputs);
     }
     for (cell, user_id) in friend_posts {
         if cell_set.contains(cell.as_str()) {
