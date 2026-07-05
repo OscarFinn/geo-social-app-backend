@@ -136,13 +136,21 @@ if [ -n "$CELLS" ]; then
   echo "  -- cell_stats: pulse/patina inputs per cell --"
   psql "$DATABASE_URL" -c "EXPLAIN (ANALYZE, BUFFERS)
     SELECT h3_r9,
-           COUNT(*) AS total,
-           COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS last_24h,
-           COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS last_7d,
-           COUNT(DISTINCT date_trunc('month', published_at)) AS active_months,
-           (EXTRACT(EPOCH FROM (now() - MIN(published_at))) / 604800.0)::float8 AS weeks_since_first
-    FROM posts WHERE h3_r9 = ANY(ARRAY[$CELLS])
-      AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL
+           SUM(cnt)::bigint AS total,
+           SUM(c24)::bigint AS last_24h,
+           SUM(c7)::bigint AS last_7d,
+           COUNT(*) AS active_months,
+           (EXTRACT(EPOCH FROM (now() - MIN(first_at))) / 604800.0)::float8 AS weeks_since_first
+    FROM (
+        SELECT h3_r9,
+               COUNT(*) AS cnt,
+               COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS c24,
+               COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS c7,
+               MIN(published_at) AS first_at
+        FROM posts WHERE h3_r9 = ANY(ARRAY[$CELLS])
+          AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL
+        GROUP BY h3_r9, date_trunc('month', published_at)
+    ) months
     GROUP BY h3_r9;"
   echo ""
   echo "  -- author_marks: per-(cell, author) patina terms --"

@@ -346,8 +346,12 @@ pub struct FarCellAgg {
 ///
 /// - **Cell stats**: per-cell counts (`total`, `last_24h`, `last_7d`, `active_months`,
 ///   `weeks_since_first`) over public, active, published posts — restricted to `cells` directly in
-///   SQL so it can use a covering index and stay index-only. Feeds [`far_signals::pulse`] via
-///   [`PulseInputs`].
+///   SQL so it can use a covering index and stay index-only. Computed as a two-level aggregate:
+///   an inner `GROUP BY (h3_r9, month)` pre-aggregates to a hashable, few-thousand-row grain, and
+///   an outer `GROUP BY h3_r9` sums/re-derives the per-cell totals from those month rows — this
+///   avoids sorting every qualifying post by `(cell, month)`, which is what a single
+///   `COUNT(DISTINCT date_trunc('month', published_at))` forces the planner to do. Feeds
+///   [`far_signals::pulse`] via [`PulseInputs`].
 /// - **Author marks**: per-(cell, author) post/upvote totals over the same post set, feeding
 ///   [`far_signals::patina`] via [`PatinaInputs`] — a cell's `distinct_authors` and per-author log
 ///   caps both come from grouping these rows by cell.
@@ -379,16 +383,26 @@ pub async fn get_map_far(
 
     let mut stats_qb = QueryBuilder::new(
         "SELECT h3_r9,
-                COUNT(*) AS total,
-                COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS last_24h,
-                COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS last_7d,
-                COUNT(DISTINCT date_trunc('month', published_at)) AS active_months,
-                (EXTRACT(EPOCH FROM (now() - MIN(published_at))) / 604800.0)::float8 AS weeks_since_first
-         FROM posts WHERE h3_r9 = ANY(",
+                SUM(cnt)::bigint AS total,
+                SUM(c24)::bigint AS last_24h,
+                SUM(c7)::bigint AS last_7d,
+                COUNT(*) AS active_months,
+                (EXTRACT(EPOCH FROM (now() - MIN(first_at))) / 604800.0)::float8 AS weeks_since_first
+         FROM (
+             SELECT h3_r9,
+                    COUNT(*) AS cnt,
+                    COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS c24,
+                    COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS c7,
+                    MIN(published_at) AS first_at
+             FROM posts WHERE h3_r9 = ANY(",
     );
     stats_qb.push_bind(cells);
     stats_qb.push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
-    stats_qb.push(" GROUP BY h3_r9");
+    stats_qb.push(
+        " GROUP BY h3_r9, date_trunc('month', published_at)
+         ) months
+         GROUP BY h3_r9",
+    );
     let cell_stats: Vec<(String, i64, i64, i64, i64, f64)> = stats_qb.build_query_as().fetch_all(pool).await?;
 
     let mut marks_qb = QueryBuilder::new(

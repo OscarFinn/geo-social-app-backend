@@ -20,21 +20,33 @@ pub struct CellStats {
 }
 
 /// Per-cell `total`/`last_24h`/`last_7d`/`active_months`/`weeks_since_first` over public, active,
-/// published posts — identical predicate and GROUP BY to `get_map_far`'s cell-stats scan.
+/// published posts — identical predicate and two-level GROUP BY to `get_map_far`'s cell-stats scan
+/// (inner `(h3_r9, month)` grain, outer `h3_r9` sum/re-derive).
 pub async fn scan_cell_stats(pool: &PgPool, cells: Option<&[String]>) -> anyhow::Result<HashMap<String, CellStats>> {
     let mut qb = QueryBuilder::<Postgres>::new(
         "SELECT h3_r9,
-                COUNT(*) AS total,
-                COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS last_24h,
-                COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS last_7d,
-                COUNT(DISTINCT date_trunc('month', published_at)) AS active_months,
-                (EXTRACT(EPOCH FROM (now() - MIN(published_at))) / 604800.0)::float8 AS weeks_since_first
-         FROM posts WHERE ",
+                SUM(cnt)::bigint AS total,
+                SUM(c24)::bigint AS last_24h,
+                SUM(c7)::bigint AS last_7d,
+                COUNT(*) AS active_months,
+                (EXTRACT(EPOCH FROM (now() - MIN(first_at))) / 604800.0)::float8 AS weeks_since_first
+         FROM (
+             SELECT h3_r9,
+                    COUNT(*) AS cnt,
+                    COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS c24,
+                    COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS c7,
+                    MIN(published_at) AS first_at
+             FROM posts WHERE ",
     );
     if let Some(cells) = cells {
         qb.push("h3_r9 = ANY(").push_bind(cells).push(") AND ");
     }
-    qb.push("visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL GROUP BY h3_r9");
+    qb.push(
+        "visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL
+         GROUP BY h3_r9, date_trunc('month', published_at)
+         ) months
+         GROUP BY h3_r9",
+    );
 
     let rows: Vec<(String, i64, i64, i64, i64, f64)> = qb.build_query_as().fetch_all(pool).await?;
     Ok(rows
