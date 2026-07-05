@@ -12,8 +12,9 @@ use super::columns::ColumnWriter;
 // Section type tags. Stable on the wire — append new variants, never renumber.
 pub const SECTION_NEAR_POINTS: u8 = 1;
 pub const SECTION_FAR_CELLS: u8 = 2;
-// Tag 3 (formerly SECTION_ERODE_CELLS) is retired — server-side far-cell erosion was removed.
-// Leave the gap; do not reuse this tag.
+// Tag 3 previously belonged to SECTION_ERODE_CELLS (server-side far-cell erosion, removed);
+// reassigned to SECTION_POINT_STATS since nothing on the wire ever shipped with the old meaning.
+pub const SECTION_POINT_STATS: u8 = 3;
 pub const SECTION_REMOVED_POINTS: u8 = 4;
 pub const SECTION_REMOVED_CELLS: u8 = 5;
 

@@ -4,7 +4,7 @@ use h3o::Resolution;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
 use super::{
-    push_annulus, push_filter_conditions, push_friends_only_filter_arr,
+    push_annulus,
     push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
     push_post_select, push_readable_predicate_arr, push_st_dwithin,
     push_user_vote_col, push_visibility_filter,
@@ -15,7 +15,7 @@ use super::super::far_signals::{self, AuthorMarks, PatinaInputs, PulseInputs};
 use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
 use super::super::points_codec::{FarCell, NearPoint};
 use super::super::models::{
-    DeletedPostSummary, PointStats, Post, PostFilter, PostImage,
+    DeletedPostSummary, PointStats, Post, PostImage,
     PostStats,
 };
 
@@ -213,7 +213,7 @@ pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Ve
 /// absolute, so a client can't read past it by inflating `outer`. Visibility follows the readable
 /// predicate (own posts plus the public/friends-tier the caller may see); friendship resolves via
 /// the prefetched `friends` id list, shared with the far layer by the caller. `/map` parks
-/// filtering, so this carries no `PostFilter` or `friends_only`.
+/// filtering, so this takes no date-range/month/friends-only params.
 pub async fn get_map_near(
     pool: &PgPool,
     lat: f64,
@@ -248,8 +248,8 @@ pub async fn get_map_near(
 ///   the prev disc, changed since `since`, no longer readable/in the new disc). A mid-sweep band call
 ///   returns `None` so the client can't mistake an absent removal set for "nothing removed".
 ///
-/// `/map` parks filtering, so this carries no `PostFilter`/`friends_only`; friendship resolves via
-/// the prefetched `friends` list, shared with the far layer by the handler.
+/// `/map` parks filtering, so this takes no date-range/month/friends-only params; friendship
+/// resolves via the prefetched `friends` list, shared with the far layer by the handler.
 pub async fn get_map_near_delta(
     pool: &PgPool,
     lat: f64,
@@ -329,35 +329,6 @@ pub async fn get_map_near_delta(
     Ok((upserts, removed, snapshot_at))
 }
 
-/// Score changes for in-range readable posts since `since`. Pairs with the points feed:
-/// membership rides /posts/points{,/changed}; the score that moves under a held marker
-/// rides here, keyed on engagement (votes/comments) rather than access.
-pub async fn get_post_points_stats(
-    pool: &PgPool,
-    lat: f64,
-    lng: f64,
-    since: chrono::DateTime<chrono::Utc>,
-    filter: &PostFilter,
-    friends_only: bool,
-    caller: Caller,
-) -> Result<(Vec<PointStats>, chrono::DateTime<chrono::Utc>), AppError> {
-    let snapshot_at: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let friends = fetch_friend_ids(pool, caller).await?;
-
-    let mut qb = QueryBuilder::new(
-        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE ",
-    );
-    push_readable_predicate_arr(&mut qb, caller, &friends);
-    push_st_dwithin(&mut qb, lat, lng, READABLE_RADIUS_M);
-    qb.push(" AND p.engagement_at > ").push_bind(since);
-    push_filter_conditions(&mut qb, filter);
-    if friends_only { push_friends_only_filter_arr(&mut qb, &friends); }
-
-    let stats = qb.build_query_as::<PointStats>().fetch_all(pool).await?;
-    Ok((stats, snapshot_at))
-}
-
 // ── Map far layer ─────────────────────────────────────────────────────────────
 
 /// One far cell's aggregated signals, as returned by [`get_map_far`] (before the cell id is
@@ -393,8 +364,8 @@ pub struct FarCellAgg {
 /// behaviour) — its `PulseInputs`/`PatinaInputs` are simply empty, which the formulas already
 /// quantise to `0` without any special-casing here.
 ///
-/// No `PostFilter` here — `/map` filtering (from/to/months/friends_only) is deliberately parked
-/// for a later design pass; this aggregation is always unfiltered.
+/// No date-range/month/friends-only filtering here — `/map` filtering is deliberately parked for a
+/// later design pass; this aggregation is always unfiltered.
 ///
 /// Returns only non-empty cells, keyed by cell string, each mapped to a [`FarCellAgg`].
 pub async fn get_map_far(
@@ -534,6 +505,81 @@ pub async fn get_map_far_delta(
         .collect::<Result<Vec<_>, AppError>>()?;
 
     Ok((far_cells, removed))
+}
+
+/// Value-update read for `/map/stats` — the frequent stationary poll that refreshes what the
+/// client already holds without touching *which* points/cells are loaded (that's `/map/delta`'s
+/// job). Two independent halves:
+///
+/// - **Near** — score (`upvotes - downvotes`) for in-range readable posts whose `engagement_at`
+///   moved since `since`. The absorbed `get_post_points_stats` query, minus its filter params.
+/// - **Far** — a candidacy scan over the viewport's far cover, then the existing [`get_map_far`]
+///   recompute over that (typically small) candidate set. A candidate that recomputes non-empty is
+///   a `FAR_CELLS` upsert; one that recomputes empty is a `REMOVED_CELLS` entry.
+///
+/// Candidacy is **deliberately unfiltered** by visibility/deleted/published — a deleted post or a
+/// public→friends flip must still nominate its cell (that row no longer aggregating is exactly why
+/// the cell's bytes changed), and a false-positive nomination (e.g. a private post's own event)
+/// just costs a harmless recompute that reproduces the same bytes. The
+/// `published_at > since - 7 days` branch catches pulse's silent drift: pulse can move with no
+/// event at all as posts age out of its trailing windows, but only a cell whose newest post was
+/// still inside the 7-day window at the last poll can have drifted since; a cell that was already
+/// quiet then is still quiet now.
+///
+/// Returns the near score rows, the recomputed non-empty far cells, the cells that recomputed
+/// empty, and the snapshot the client echoes as its next `since`.
+pub async fn get_map_stats(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    since: chrono::DateTime<chrono::Utc>,
+    caller: Caller,
+    friends: &[Uuid],
+) -> Result<(Vec<PointStats>, Vec<FarCell>, Vec<u64>, chrono::DateTime<chrono::Utc>), AppError> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    // Near: score changes for in-range readable posts since `since`.
+    let mut near_qb = QueryBuilder::new(
+        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE ",
+    );
+    push_readable_predicate_arr(&mut near_qb, caller, friends);
+    push_st_dwithin(&mut near_qb, lat, lng, READABLE_RADIUS_M);
+    near_qb.push(" AND p.engagement_at > ").push_bind(since);
+    let near = near_qb.build_query_as::<PointStats>().fetch_all(pool).await?;
+
+    // Far candidacy: viewport cells with an engagement/access event since `since`, or a post
+    // young enough to still be inside pulse's drifting 7-day window.
+    let cells = lat_lng_to_cells(lat, lng, Resolution::Nine, MAP_FAR_RADIUS_M)?;
+    let mut cand_qb = QueryBuilder::new("SELECT h3_r9 FROM posts WHERE h3_r9 = ANY(");
+    cand_qb.push_bind(&cells);
+    cand_qb.push(") AND (engagement_at > ");
+    cand_qb.push_bind(since);
+    cand_qb.push(" OR access_at > ");
+    cand_qb.push_bind(since);
+    cand_qb.push(" OR published_at > (");
+    cand_qb.push_bind(since);
+    cand_qb.push(" - interval '7 days')) GROUP BY h3_r9");
+    let candidates: Vec<String> = cand_qb.build_query_scalar().fetch_all(pool).await?;
+
+    let by_cell = get_map_far(pool, &candidates, friends).await?;
+
+    // A candidate the recompute came back empty for is the removed set.
+    let mut removed: Vec<u64> = Vec::new();
+    for cell in &candidates {
+        if !by_cell.contains_key(cell) {
+            removed.push(cell_id_to_u64(cell)?);
+        }
+    }
+
+    let far_cells: Vec<FarCell> = by_cell
+        .into_iter()
+        .map(|(cell, agg)| {
+            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+
+    Ok((near, far_cells, removed, snapshot_at))
 }
 
 pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {

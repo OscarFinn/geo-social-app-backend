@@ -15,10 +15,10 @@ use crate::{
 use super::{
     db::{
         apply_vote, delete_post, edit_post, fetch_friend_ids,
-        get_map_far, get_map_far_delta, get_map_near, get_map_near_delta,
+        get_map_far, get_map_far_delta, get_map_near, get_map_near_delta, get_map_stats,
         get_my_deleted_posts, get_my_drafts, get_my_posts,
         get_post_by_id, get_post_images_by_ids,
-        get_post_points_stats, get_post_stats, get_posts_by_ids,
+        get_post_stats, get_posts_by_ids,
         hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
         MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
     },
@@ -26,21 +26,20 @@ use super::{
     models::{
         CreatePostRequest, DeletedPostSummary,
         EditPostRequest, GetPostQuery,
-        MapDeltaQuery, MapQuery, MyPostsQuery, Post, PostFilter, PostImagesRequest, PostImagesResponse, PostStats,
-        PointsStatsQuery,
+        MapDeltaQuery, MapQuery, MapStatsQuery, MyPostsQuery, Post, PostImagesRequest, PostImagesResponse, PostStats,
         PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_map_delta, encode_points_stats, FarCell},
+    points_codec::{encode_map, encode_map_delta, encode_map_stats, FarCell},
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_post))
         .routes(routes!(stats))
-        .routes(routes!(points_stats))
         .routes(routes!(map))
         .routes(routes!(map_delta))
+        .routes(routes!(map_stats))
         .routes(routes!(posts_by_ids))
         .routes(routes!(point_images))
         .routes(routes!(get_post, delete_post_handler, edit_post_handler))
@@ -53,28 +52,6 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(my_drafts))
 }
 
-
-fn parse_months(raw: &str) -> Result<Vec<i32>, AppError> {
-    raw.split(',')
-        .map(|s| {
-            let m: i32 = s.trim().parse()
-                .map_err(|_| AppError::BadRequest(format!("invalid month '{s}'")))?;
-            if m < 1 || m > 12 {
-                return Err(AppError::BadRequest(format!("month {m} out of range 1–12")));
-            }
-            Ok(m)
-        })
-        .collect()
-}
-
-fn build_filter(
-    from: Option<chrono::DateTime<chrono::Utc>>,
-    to: Option<chrono::DateTime<chrono::Utc>>,
-    months: Option<String>,
-) -> Result<PostFilter, AppError> {
-    let months = months.as_deref().map(parse_months).transpose()?;
-    Ok(PostFilter { from, to, months })
-}
 
 /// Create a new post (or save as draft). Requires bearer token.
 #[utoipa::path(
@@ -441,40 +418,12 @@ async fn point_images(
     Ok(Json(PostImagesResponse { images }))
 }
 
-/// Score updates for in-range markers since the last poll, encoded as a compact binary payload.
-/// Open to guests.
-#[utoipa::path(
-    get,
-    path = "/posts/points/stats",
-    tag = "Posts",
-    params(PointsStatsQuery),
-    responses(
-        (status = 200, description = "Score changes (binary)", content_type = "application/octet-stream"),
-        (status = 400, description = "Invalid params"),
-        (status = 401, description = "Malformed or expired token"),
-    )
-)]
-async fn points_stats(
-    State(state): State<AppState>,
-    caller: Caller,
-    Query(params): Query<PointsStatsQuery>,
-) -> Result<impl IntoResponse, AppError> {
-    validate_coords(params.lat, params.lng)?;
-    let filter = build_filter(params.from, params.to, params.months)?;
-    let (mut stats, snapshot_at) = get_post_points_stats(
-        &state.pool, params.lat, params.lng, params.since, &filter, params.friends_only, caller,
-    ).await?;
-    let bytes = encode_points_stats(&mut stats, snapshot_at);
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
-}
-
 /// Unified map-state full load: the near (readable-disc) point layer plus the far (abstract
 /// pulse/patina) cell layer, from one position and one snapshot. Encoded as a tagged-section
 /// binary payload (version 4) — see [`encode_map`]. Open to guests.
 ///
-/// Filtering (`from`/`to`/months`/`friends_only`) is deliberately out of scope here — the near
-/// query always runs with an empty filter and `friends_only=false`, and the far aggregation is
-/// always unfiltered.
+/// Filtering (`from`/`to`/months`/`friends_only`) is deliberately out of scope here — `MapQuery`
+/// carries none of it, so both the near query and the far aggregation always run unfiltered.
 ///
 /// `inner == 0` (the initial call) fetches and sends the full far grid — the plain `MAP_FAR_RADIUS_M`
 /// covering, with no server-side dedup against the near disc. `inner > 0` (an expansion call) sends
@@ -583,5 +532,39 @@ async fn map_delta(
     let bytes = encode_map_delta(
         params.lat, params.lng, snapshot_at, &mut upserts, removed.as_deref_mut(), far, removed_cells,
     );
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+/// Unified map-state value-update poll: near score changes plus far pulse/patina/friend
+/// reconciliation since the client's last poll, encoded as a tagged-section binary payload
+/// (version 6) — see [`encode_map_stats`]. Open to guests.
+///
+/// This is the frequent stationary poll — it changes *values* under content the client already
+/// holds, never *membership* (that's `/map/delta`'s job). Every section is omitted when there's
+/// nothing to report, so the common empty poll is a near-minimal response.
+#[utoipa::path(
+    get,
+    path = "/map/stats",
+    tag = "Posts",
+    params(MapStatsQuery),
+    responses(
+        (status = 200, description = "Near + far value updates (binary)", content_type = "application/octet-stream"),
+        (status = 400, description = "Invalid params"),
+        (status = 401, description = "Malformed or expired token"),
+    )
+)]
+async fn map_stats(
+    State(state): State<AppState>,
+    caller: Caller,
+    Query(params): Query<MapStatsQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    validate_coords(params.lat, params.lng)?;
+
+    let friends = fetch_friend_ids(&state.pool, caller).await?;
+    let (mut near, far, removed_cells, snapshot_at) = get_map_stats(
+        &state.pool, params.lat, params.lng, params.since, caller, &friends,
+    ).await?;
+
+    let bytes = encode_map_stats(&mut near, far, removed_cells, snapshot_at);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }

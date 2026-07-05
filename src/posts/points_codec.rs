@@ -1,4 +1,4 @@
-//! Binary encoding for the `/posts/points/stats`, `/map`, and `/map/delta` payloads.
+//! Binary encoding for the `/map`, `/map/delta`, and `/map/stats` payloads.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -6,8 +6,8 @@ use uuid::Uuid;
 use crate::codec::{
     columns::ColumnWriter,
     container::{
-        write_sections, Section, SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_REMOVED_CELLS,
-        SECTION_REMOVED_POINTS,
+        write_sections, Section, SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_POINT_STATS,
+        SECTION_REMOVED_CELLS, SECTION_REMOVED_POINTS,
     },
     geo,
     time::delta_seconds,
@@ -84,39 +84,6 @@ fn write_point_columns(
     w.write_column(rows, |w, r| w.write_u32(delta_seconds(snapshot_at, r.published_at)));
     // flags column
     w.write_column(rows, |w, r| w.write_u8(pack_flags(r)));
-}
-
-/// Encodes score-only updates for `/posts/points/stats` (version 3).
-///
-/// Rows are sorted ascending by `id` in place before encoding. Stats carry no position, so the
-/// header omits the coord/scale fields; only `base_time` is kept (the snapshot a client echoes
-/// as the next `since`). The header is followed by two columnar arrays — ids then scores — each
-/// with N entries in sorted row order. All integers are little-endian.
-///
-/// Wire format:
-/// - Header (13 bytes): `version u8 = 3` | `count u32` | `base_time i64`
-/// - Columns (N each): `id [u8; 16]` | `score i32`
-pub fn encode_points_stats(stats: &mut [PointStats], snapshot_at: DateTime<Utc>) -> Vec<u8> {
-    stats.sort_unstable_by_key(|s| s.id);
-
-    let n = stats.len();
-    let base_time = snapshot_at.timestamp();
-
-    // Header: 1 + 4 + 8 = 13 bytes; columns: N * (16 + 4) = N * 20 bytes.
-    let capacity = 13 + n * 20;
-    let mut w = ColumnWriter::with_capacity(capacity);
-
-    // Header
-    w.write_u8(3); // version — distinct from the other payload versions so formats can't be confused
-    w.write_u32(n as u32);
-    w.write_i64(base_time);
-
-    // id column
-    w.write_column(stats, |w, s| w.write_id(s.id.as_bytes()));
-    // score column
-    w.write_column(stats, |w, s| w.write_i32(s.score));
-
-    w.finish()
 }
 
 // ── /map (version 4) ──────────────────────────────────────────────────────────
@@ -299,6 +266,66 @@ pub fn encode_map_delta(
     }
     if let Some(cells) = removed_cells {
         let (count, body) = encode_removed_cells(cells);
+        sections.push(Section::new(SECTION_REMOVED_CELLS, count, body));
+    }
+
+    write_sections(&mut top, &sections);
+    top.finish()
+}
+
+// ── /map/stats (version 6) ────────────────────────────────────────────────────
+
+/// `POINT_STATS` section body: `id [u8;16]` and `score i32` columns, id-sorted — the same layout
+/// the retired `/posts/points/stats` wrote at the top level, now one section among several.
+fn encode_point_stats(stats: &mut [PointStats]) -> (u32, Vec<u8>) {
+    stats.sort_unstable_by_key(|s| s.id);
+    let n = stats.len();
+    let mut w = ColumnWriter::with_capacity(n * 20);
+    w.write_column(stats, |w, s| w.write_id(s.id.as_bytes()));
+    w.write_column(stats, |w, s| w.write_i32(s.score));
+    (n as u32, w.finish())
+}
+
+/// Encodes the `/map/stats` payload (version 6): near score updates plus far pulse/patina/friend
+/// reconciliation since the client's last poll, in a tagged-section container.
+///
+/// Stats carry no position, so the header is slim — just the version and the snapshot the client
+/// echoes back as its next `since` (the same reasoning as the retired points-stats header).
+///
+/// Every section is **omitted when empty**, and — unlike `/map/delta` — an absent section here
+/// means "nothing changed", not "no removal information this call": a stats poll always completes
+/// all three reconciliations (near scores, far upserts, far removals) in one response, so there's
+/// no partial-sweep ambiguity for the client to guard against.
+///
+/// Wire format:
+/// - Header (9 bytes): `version u8 = 6` | `base_time i64`, then `write_sections`' section table.
+/// - `POINT_STATS` (only when non-empty): id-sorted `id [u8;16]` / `score i32` columns.
+/// - `FAR_CELLS` (only when non-empty): the CSR cell columns + friend tail (see [`encode_far_cells`]).
+/// - `REMOVED_CELLS` (only when non-empty): a sorted `cell_id u64` column.
+pub fn encode_map_stats(
+    stats: &mut [PointStats],
+    far: Vec<FarCell>,
+    removed_cells: Vec<u64>,
+    snapshot_at: DateTime<Utc>,
+) -> Vec<u8> {
+    let base_time = snapshot_at.timestamp();
+
+    // Header: 1 + 8 = 9 bytes.
+    let mut top = ColumnWriter::with_capacity(9);
+    top.write_u8(6); // version — distinct from the other map payload versions
+    top.write_i64(base_time);
+
+    let mut sections: Vec<Section> = Vec::with_capacity(3);
+    if !stats.is_empty() {
+        let (count, body) = encode_point_stats(stats);
+        sections.push(Section::new(SECTION_POINT_STATS, count, body));
+    }
+    if !far.is_empty() {
+        let (count, body) = encode_far_cells(far);
+        sections.push(Section::new(SECTION_FAR_CELLS, count, body));
+    }
+    if !removed_cells.is_empty() {
+        let (count, body) = encode_removed_cells(removed_cells);
         sections.push(Section::new(SECTION_REMOVED_CELLS, count, body));
     }
 
@@ -560,6 +587,70 @@ mod tests {
         DecodedDelta { header, near, removed_points, far, removed_cells }
     }
 
+    // ── /map/stats (version 6) decoder ──────────────────────────────────────────
+
+    /// The 9-byte header unique to `encode_map_stats` — no coords/scales, since a stats payload
+    /// carries no position.
+    #[derive(Debug, Clone, PartialEq)]
+    struct DecodedStatsHeader {
+        version: u8,
+        base_time: i64,
+    }
+
+    fn decode_stats_header(r: &mut ColumnReader) -> DecodedStatsHeader {
+        DecodedStatsHeader { version: r.read_u8(), base_time: r.read_i64() }
+    }
+
+    /// One decoded `POINT_STATS` row: a held marker's id and its new score.
+    #[derive(Debug, Clone, PartialEq)]
+    struct DecodedPointStat {
+        id: Uuid,
+        score: i32,
+    }
+
+    /// Decoded `/map/stats` (version 6) payload. Every field defaults to empty when its section
+    /// was absent from the wire — the encoder's "absent means nothing changed" contract, unlike
+    /// `/map/delta`'s present-but-empty removal sections.
+    #[derive(Debug, Clone)]
+    struct DecodedStats {
+        header: DecodedStatsHeader,
+        point_stats: Vec<DecodedPointStat>,
+        far: Vec<DecodedCell>,
+        removed_cells: Vec<u64>,
+    }
+
+    /// Decodes a `POINT_STATS` body: id-sorted `id [u8;16]` / `score i32` columns.
+    fn decode_point_stats(body: &[u8], count: u32) -> Vec<DecodedPointStat> {
+        let n = count as usize;
+        let mut r = ColumnReader::new(body);
+        let ids: Vec<Uuid> = (0..n).map(|_| Uuid::from_bytes(r.read_id())).collect();
+        let scores: Vec<i32> = (0..n).map(|_| r.read_i32()).collect();
+        (0..n).map(|i| DecodedPointStat { id: ids[i], score: scores[i] }).collect()
+    }
+
+    /// Inverts [`encode_map_stats`]: decodes the slim version-6 header, then each section if
+    /// present — an absent section decodes to an empty `Vec`, never `None`, since the encoder
+    /// treats "absent" and "nothing changed" as the same thing here.
+    fn decode_map_stats(buf: &[u8]) -> DecodedStats {
+        let mut r = ColumnReader::new(buf);
+        let header = decode_stats_header(&mut r);
+        assert_eq!(header.version, 6, "decode_map_stats called on a non-version-6 payload");
+
+        let sections = decode_sections(&mut r, buf);
+
+        let point_stats = sections
+            .get(&SECTION_POINT_STATS)
+            .map(|s| decode_point_stats(s.body, s.count))
+            .unwrap_or_default();
+        let far = sections.get(&SECTION_FAR_CELLS).map(|s| decode_far_cells(s.body, s.count)).unwrap_or_default();
+        let removed_cells = sections
+            .get(&SECTION_REMOVED_CELLS)
+            .map(|s| decode_removed_cells(s.body, s.count))
+            .unwrap_or_default();
+
+        DecodedStats { header, point_stats, far, removed_cells }
+    }
+
     /// A reference client's in-memory view of the map: near points and far cells, each keyed for
     /// O(1) upsert/removal. Exists to spell out the merge rules an equivalent client applies when
     /// folding a `/map/delta` payload into state seeded from `/map` — see [`apply_delta`].
@@ -602,6 +693,24 @@ mod tests {
                 for id in removed {
                     self.far.remove(id);
                 }
+            }
+        }
+
+        /// Applies one decoded `/map/stats` payload in place: patches `score` onto near points
+        /// already held (an id the client doesn't hold is silently ignored — stats never
+        /// introduces membership, only `/map/delta` does), then reuses `apply_delta`'s far rules —
+        /// wholesale cell upsert, then removal.
+        fn apply_stats(&mut self, s: &DecodedStats) {
+            for stat in &s.point_stats {
+                if let Some(p) = self.near.get_mut(&stat.id) {
+                    p.score = stat.score;
+                }
+            }
+            for c in &s.far {
+                self.far.insert(c.cell_id, c.clone());
+            }
+            for id in &s.removed_cells {
+                self.far.remove(id);
             }
         }
     }
@@ -658,53 +767,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    /// Verifies the stats payload: version-3 header (count + base_time only, no coords), then
-    /// id-sorted id and score columns.
-    #[test]
-    fn encode_points_stats_round_trips() {
-        use crate::codec::columns::ColumnReader;
-        use chrono::TimeZone;
-        use uuid::uuid;
-
-        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
-
-        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
-        let id_b = uuid!("00000000-0000-0000-0000-000000000002");
-        let id_c = uuid!("00000000-0000-0000-0000-000000000003");
-
-        // Deliberately out of id order to verify the sort.
-        let mut stats = vec![
-            PointStats { id: id_c, score: 30 },
-            PointStats { id: id_a, score: -5 },
-            PointStats { id: id_b, score: 12 },
-        ];
-        let n = stats.len();
-
-        let buf = encode_points_stats(&mut stats, snapshot_at);
-
-        // 13 header + 3 * 20 columns = 73
-        assert_eq!(buf.len(), 13 + n * 20, "unexpected encoded size");
-
-        let mut r = ColumnReader::new(&buf);
-
-        // Header
-        assert_eq!(r.read_u8(), 3, "version");
-        assert_eq!(r.read_u32(), n as u32, "count");
-        assert_eq!(r.read_i64(), snapshot_at.timestamp(), "base_time");
-
-        // id column — sorted order a, b, c
-        assert_eq!(r.read_id(), *id_a.as_bytes());
-        assert_eq!(r.read_id(), *id_b.as_bytes());
-        assert_eq!(r.read_id(), *id_c.as_bytes());
-
-        // score column — same sorted order
-        assert_eq!(r.read_i32(), -5); // id_a
-        assert_eq!(r.read_i32(), 12); // id_b
-        assert_eq!(r.read_i32(), 30); // id_c
-
-        assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 
     /// Metric-distance tolerance for round-tripped coordinates: the `i16` offset quantisation
@@ -889,6 +951,106 @@ mod tests {
         assert_eq!(decoded.removed_cells, None);
     }
 
+    /// All three `/map/stats` sections populated: version-6 slim header, then each section
+    /// decodes back to exactly what was encoded — including the far CSR friend tail.
+    #[test]
+    fn encode_map_stats_round_trips_all_sections() {
+        use chrono::TimeZone;
+        use uuid::uuid;
+
+        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+
+        let id_a = uuid!("00000000-0000-0000-0000-000000000001");
+        let id_b = uuid!("00000000-0000-0000-0000-000000000002");
+        // Deliberately out of id order to verify the sort.
+        let mut stats = vec![
+            PointStats { id: id_b, score: 7 },
+            PointStats { id: id_a, score: -3 },
+        ];
+
+        let friend = uuid!("00000000-0000-0000-0000-0000000000f1");
+        let far = vec![FarCell { cell_id: 42, pulse: 5, patina: 9, friend_ids: vec![friend] }];
+        let removed_cells = vec![100u64];
+
+        let buf = encode_map_stats(&mut stats, far.clone(), removed_cells.clone(), snapshot_at);
+        let decoded = decode_map_stats(&buf);
+
+        assert_eq!(decoded.header.version, 6);
+        assert_eq!(decoded.header.base_time, snapshot_at.timestamp());
+
+        assert_eq!(
+            decoded.point_stats,
+            vec![
+                DecodedPointStat { id: id_a, score: -3 },
+                DecodedPointStat { id: id_b, score: 7 },
+            ],
+            "id-sorted"
+        );
+
+        assert_eq!(decoded.far.len(), 1);
+        assert_eq!(decoded.far[0], DecodedCell { cell_id: 42, pulse: 5, patina: 9, friend_ids: vec![friend] });
+
+        assert_eq!(decoded.removed_cells, vec![100u64]);
+    }
+
+    /// Nothing changed: all three inputs empty encodes to the 9-byte header plus a zero-length
+    /// section table — no section is written present-but-empty.
+    #[test]
+    fn encode_map_stats_omits_empty_sections() {
+        use chrono::TimeZone;
+
+        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+        let mut stats: Vec<PointStats> = vec![];
+
+        let buf = encode_map_stats(&mut stats, vec![], vec![], snapshot_at);
+
+        // 9-byte header + 1-byte section_count(0), nothing else.
+        assert_eq!(buf.len(), 10, "empty poll should be header + a zero section count only");
+
+        let decoded = decode_map_stats(&buf);
+        assert_eq!(decoded.header.version, 6);
+        assert!(decoded.point_stats.is_empty());
+        assert!(decoded.far.is_empty());
+        assert!(decoded.removed_cells.is_empty());
+    }
+
+    /// `ClientState::apply_stats`'s three merge rules in one pass: a held point's score is patched
+    /// in place, an id the client doesn't hold is silently ignored (stats never introduces
+    /// membership), and the far side reuses `apply_delta`'s wholesale-upsert / removal rules.
+    #[test]
+    fn apply_stats_patches_held_scores_and_reconciles_far_cells() {
+        use chrono::TimeZone;
+        use uuid::uuid;
+
+        let base_lat = 51.5074f64;
+        let base_lng = -0.1278f64;
+        let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+
+        let held = uuid!("00000000-0000-0000-0000-000000000001");
+        let unheld = uuid!("00000000-0000-0000-0000-000000000002");
+        let stale_cell = FarCell { cell_id: 100, pulse: 1, patina: 1, friend_ids: vec![] };
+        let mut base_near = vec![row(Visibility::Public, PostType::Camera, false, false)];
+        base_near[0].id = held;
+        let base_buf = encode_map(base_lat, base_lng, snapshot_at, &mut base_near, Some(vec![stale_cell.clone()]));
+        let mut client = ClientState::from_map(decode_map(&base_buf));
+
+        // A stats poll: `held`'s score moves, `unheld` (never loaded) is a no-op, a new cell is
+        // upserted, and the stale cell recomputed empty.
+        let mut stats = vec![
+            PointStats { id: held, score: 42 },
+            PointStats { id: unheld, score: 7 },
+        ];
+        let new_cell = FarCell { cell_id: 200, pulse: 3, patina: 4, friend_ids: vec![] };
+        let stats_buf = encode_map_stats(&mut stats, vec![new_cell.clone()], vec![stale_cell.cell_id], snapshot_at);
+        let decoded = decode_map_stats(&stats_buf);
+        client.apply_stats(&decoded);
+
+        assert_eq!(client.near.get(&held).expect("held point stays held").score, 42, "score patched");
+        assert!(!client.near.contains_key(&unheld), "an id the client never held is not introduced");
+        assert!(client.far.contains_key(&new_cell.cell_id), "new far cell upserted");
+        assert!(!client.far.contains_key(&stale_cell.cell_id), "recomputed-empty cell removed");
+    }
+
     /// Property tests for [`encode_map`]/[`encode_map_delta`] against the structured decoder
     /// above: full-map roundtrip fidelity and `/map/delta`'s presence-vs-absence semantics for
     /// its optional sections. The generators and comparison helpers here (`near_point_strategy`,
@@ -1033,6 +1195,12 @@ mod tests {
                     friend_ids: friend_seeds.into_iter().map(Uuid::from_u128).collect(),
                 },
             )
+        }
+
+        /// A near-point score update with a random score, `id` left as `Uuid::nil()` — the caller
+        /// (a world generator) is responsible for assigning distinct ids.
+        fn point_stats_strategy() -> impl Strategy<Value = PointStats> {
+            any::<i32>().prop_map(|score| PointStats { id: Uuid::nil(), score })
         }
 
         /// One far-cell entity across a base→new transition. `far_cell_a` is its state in the base
@@ -1364,6 +1532,53 @@ mod tests {
                     let got = client.far.get(&expected.cell_id).expect("new far cell present after apply");
                     prop_assert!(cells_match(got, expected), "far {} mismatched", expected.cell_id);
                 }
+            }
+
+            /// A full `/map/stats` payload round-trips at every arity: the slim header echoes
+            /// `base_time`, and each of `POINT_STATS`/`FAR_CELLS`/`REMOVED_CELLS` decodes to
+            /// exactly what was encoded — including the all-empty case, where every section is
+            /// simply absent.
+            #[test]
+            fn map_stats_round_trips(
+                mut stats in proptest::collection::vec(point_stats_strategy(), 0..24),
+                mut far in proptest::collection::vec(far_cell_strategy(), 0..24),
+                removed_cell_seeds in proptest::collection::vec(any::<u64>(), 0..24),
+            ) {
+                for (i, s) in stats.iter_mut().enumerate() {
+                    s.id = Uuid::from_u128(i as u128 + 1);
+                }
+                for (j, c) in far.iter_mut().enumerate() {
+                    c.cell_id = j as u64 + 1;
+                }
+                // Shifted past far's id range so a removed cell is never also a far upsert in the
+                // same response — the server never emits both for one cell.
+                let removed_cells: Vec<u64> =
+                    (0..removed_cell_seeds.len()).map(|k| far.len() as u64 + k as u64 + 1).collect();
+
+                let buf = encode_map_stats(&mut stats.clone(), far.clone(), removed_cells.clone(), snapshot());
+                let decoded = decode_map_stats(&buf);
+
+                prop_assert_eq!(decoded.header.version, 6);
+                prop_assert_eq!(decoded.header.base_time, snapshot().timestamp());
+
+                prop_assert_eq!(decoded.point_stats.len(), stats.len());
+                let stats_by_id: HashMap<Uuid, i32> = stats.iter().map(|s| (s.id, s.score)).collect();
+                for got in &decoded.point_stats {
+                    prop_assert_eq!(Some(got.score), stats_by_id.get(&got.id).copied(), "point stat {} mismatched", got.id);
+                }
+
+                prop_assert_eq!(decoded.far.len(), far.len());
+                let cell_by_id: HashMap<u64, &FarCell> = far.iter().map(|c| (c.cell_id, c)).collect();
+                for got in &decoded.far {
+                    let expected = cell_by_id.get(&got.cell_id).expect("every far cell decodes by id");
+                    prop_assert!(cells_match(got, expected), "far cell {} mismatched", got.cell_id);
+                }
+
+                let mut got_removed = decoded.removed_cells.clone();
+                let mut expected_removed = removed_cells.clone();
+                got_removed.sort_unstable();
+                expected_removed.sort_unstable();
+                prop_assert_eq!(got_removed, expected_removed);
             }
         }
     }

@@ -2,7 +2,6 @@ use sqlx::QueryBuilder;
 use uuid::Uuid;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
-use super::models::PostFilter;
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
@@ -12,18 +11,6 @@ pub const SOFT_DELETE_DAYS: i32 = 30;
 pub const MAP_FAR_RADIUS_M: f64 = 5000.0;
 
 // ── Shared query builder helpers ──────────────────────────────────────────────
-
-pub(super) fn push_filter_conditions(qb: &mut QueryBuilder<sqlx::Postgres>, filter: &PostFilter) {
-    if let Some(from) = filter.from {
-        qb.push(" AND p.pinned_at >= ").push_bind(from);
-    }
-    if let Some(to) = filter.to {
-        qb.push(" AND p.pinned_at <= ").push_bind(to);
-    }
-    if let Some(months) = &filter.months {
-        qb.push(" AND EXTRACT(MONTH FROM p.pinned_at)::int = ANY(").push_bind(months.clone()).push(")");
-    }
-}
 
 /// Emits the boolean predicate for "this `posts p` row is readable by `caller`": not deleted,
 /// published, and visible. For a [`Caller::User`] that means public, the caller's own, or a
@@ -169,13 +156,6 @@ pub(super) fn push_readable_predicate_arr(qb: &mut QueryBuilder<sqlx::Postgres>,
             qb.push("))))");
         }
     }
-}
-
-/// Restricts a query to a prefetched friend list; an empty list yields no rows.
-pub(super) fn push_friends_only_filter_arr(qb: &mut QueryBuilder<sqlx::Postgres>, friends: &[Uuid]) {
-    qb.push(" AND p.user_id = ANY(");
-    qb.push_bind(friends);
-    qb.push(")");
 }
 
 // ── Visibility check ──────────────────────────────────────────────────────────

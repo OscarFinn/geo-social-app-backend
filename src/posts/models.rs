@@ -70,18 +70,6 @@ pub struct DeletedPostSummary {
     pub deleted_at: DateTime<Utc>,
 }
 
-// ── Filtering ─────────────────────────────────────────────────────────────────
-
-/// Additive time filter passed to DB functions.
-/// - months only  → those calendar months across all years
-/// - range only   → everything within the date range
-/// - both         → those months within the date range
-pub struct PostFilter {
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    pub months: Option<Vec<i32>>,
-}
-
 // ── Request bodies ────────────────────────────────────────────────────────────
 
 fn default_true() -> bool { true }
@@ -190,27 +178,14 @@ pub struct PostImagesResponse {
     pub images: Vec<PostImage>,
 }
 
-// ── /posts/points/stats ───────────────────────────────────────────────────────
+// ── Point stats ───────────────────────────────────────────────────────────────
 
-/// Score-only update for a held marker — returned by /posts/points/stats.
-#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
+/// Score-only update for a held marker — the `POINT_STATS` row in `/map/stats`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ToSchema)]
 pub struct PointStats {
     pub id: Uuid,
     /// upvotes - downvotes.
     pub score: i32,
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct PointsStatsQuery {
-    pub lat: f64,
-    pub lng: f64,
-    pub since: DateTime<Utc>,
-    pub from: Option<DateTime<Utc>>,
-    pub to: Option<DateTime<Utc>>,
-    /// Comma-separated month numbers 1–12.
-    pub months: Option<String>,
-    #[serde(default)]
-    pub friends_only: bool,
 }
 
 // ── /map ──────────────────────────────────────────────────────────────────────
@@ -242,4 +217,13 @@ pub struct MapDeltaQuery {
     /// Outer radius (m) of the requested near band; clamped to the readable radius (the default).
     /// The anchor call (outer at the readable radius) carries the content upserts and tombstones.
     pub outer: Option<f64>,
+}
+
+/// Query params for the unified `/map/stats` endpoint (value-update poll). `since` is the cursor —
+/// the client echoes back the previous response's `base_time`.
+#[derive(Deserialize, IntoParams)]
+pub struct MapStatsQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub since: DateTime<Utc>,
 }
