@@ -121,22 +121,36 @@ done
 } | tee "$OUT/full-grab.txt" || true
 
 # ── 2. far aggregation cost (isolated server compute) ─────────────────────────
+# get_map_far runs two independent GROUP BY scans over the candidate cell array — cell_stats
+# (pulse/patina inputs) and author_marks (per-author patina terms) — merged in Rust; EXPLAIN both,
+# since they have different shapes (per-cell vs per-cell-per-author) and cost profiles.
 {
 echo ""
-echo "── far cost: EXPLAIN (ANALYZE, BUFFERS) of the heat/patina aggregation over the 500–1500m ring ──"
+echo "── far cost: EXPLAIN (ANALYZE, BUFFERS) of get_map_far's two scans over the 500–1500m ring ──"
 CELLS="$(psql "$DATABASE_URL" -tAc "
   SELECT string_agg(DISTINCT quote_literal(h3_r9), ',')
   FROM posts
   WHERE $(dwithin 1500) AND NOT $(dwithin 500)
     AND visibility='public' AND deleted_at IS NULL AND published_at IS NOT NULL")"
 if [ -n "$CELLS" ]; then
+  echo "  -- cell_stats: pulse/patina inputs per cell --"
   psql "$DATABASE_URL" -c "EXPLAIN (ANALYZE, BUFFERS)
-    SELECT p.h3_r9, COUNT(*) AS total,
-           COUNT(*) FILTER (WHERE p.published_at > now() - interval '7 days') AS recent
-    FROM posts p
-    WHERE p.h3_r9 = ANY(ARRAY[$CELLS])
-      AND p.visibility='public' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL
-    GROUP BY p.h3_r9;"
+    SELECT h3_r9,
+           COUNT(*) AS total,
+           COUNT(*) FILTER (WHERE published_at > now() - interval '1 day') AS last_24h,
+           COUNT(*) FILTER (WHERE published_at > now() - interval '7 days') AS last_7d,
+           COUNT(DISTINCT date_trunc('month', published_at)) AS active_months,
+           (EXTRACT(EPOCH FROM (now() - MIN(published_at))) / 604800.0)::float8 AS weeks_since_first
+    FROM posts WHERE h3_r9 = ANY(ARRAY[$CELLS])
+      AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL
+    GROUP BY h3_r9;"
+  echo ""
+  echo "  -- author_marks: per-(cell, author) patina terms --"
+  psql "$DATABASE_URL" -c "EXPLAIN (ANALYZE, BUFFERS)
+    SELECT h3_r9, user_id, COUNT(*) AS posts, SUM(upvotes) AS upvotes
+    FROM posts WHERE h3_r9 = ANY(ARRAY[$CELLS])
+      AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL
+    GROUP BY h3_r9, user_id;"
 else
   echo "  (no far-ring cells at this centre)"
 fi

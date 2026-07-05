@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Points-stats sweep — profiles /posts/points/stats, the high-frequency score-refresh
-# poll, under engagement churn. The plain bench (bench.sh) only hits it with since=now
-# (nothing changed), so it measures the empty-poll floor and nothing else. This drives
-# real engagement so we can see how the endpoint behaves at a dense, actively-engaged
-# event. Saved under results/stats-sweep-<stamp>/:
+# /map/stats sweep — profiles the value-update poll (near score changes + far pulse/patina/friend
+# reconciliation, version-6 tagged-section binary). Read-only: no data is mutated. Saved under
+# results/stats-sweep-<stamp>/:
 #
-#   1. empty poll    — /posts/points/stats, since=now: the fixed cost when nothing moved.
-#   2. churn base    — vote(N) vs comment(N) at equal N, isolated. engagement_at is bumped
-#                      by BOTH votes (score changes) and comments (score unchanged), so the
-#                      query cost is identical — but a comment row is a no-op the client
-#                      re-applies for nothing. This part makes that over-fire concrete.
-#   3. density sweep — vote-churn accumulating to 10..100000 changed posts under one fixed
-#                      since, to graph stats cost vs engagement density (the dense-event case).
+#   1. poll legs   — three polls against the dense centre, differing only in `since`:
+#                      empty (since=now, nothing can have changed), busy (since=30s ago, the
+#                      steady-state polling cadence), stale (since=2d ago, a longer absence). Each
+#                      reports wall time, raw vs gzipped payload, and section counts.
+#   2. candidacy   — EXPLAIN (ANALYZE, BUFFERS) of the far candidacy scan (the `busy` `since`) over
+#                     the same MAP_FAR_RADIUS_M cover the server itself would compute for this
+#                     centre, approximated the same way map-sweep.sh's far-cost section does (a
+#                     data-driven cell list via ST_DWithin, standing in for the exact H3 grid_disk
+#                     cover, which isn't reachable from bash).
 #
-# It MUTATES the database (parts 2-3), so it only runs through the disposable-clone harness:
-#   ./benchmarks/with-bench-db.sh ./benchmarks/stats-sweep.sh
+# Run against the dense bench dataset via the read-only clone harness, or directly against a dev
+# server with loadgen data — it never writes.
 #
-# Requires: curl, jq, psql.
+# Requires: curl, perl, psql.
 set -euo pipefail
 
 ENV_FILE="${ENV_FILE:-.env}"
@@ -26,15 +26,7 @@ USER_EMAIL="${USER_EMAIL:-user0@example.com}"
 PASSWORD="${PASSWORD:-password123}"
 : "${DATABASE_URL:?set DATABASE_URL (or add it to .env)}"
 
-# Refuse to run outside the harness — parts 2-3 churn the DB, and that must land
-# on a throwaway clone, never your dev/prod data.
-[ "${BENCH_HARNESS:-0}" = "1" ] || {
-  echo "stats-sweep.sh mutates the database — run it through the clone harness:"
-  echo "    ./benchmarks/with-bench-db.sh ./benchmarks/stats-sweep.sh"
-  exit 1
-}
-
-for bin in curl jq psql; do
+for bin in curl perl psql; do
   command -v "$bin" >/dev/null || { echo "missing dependency: $bin"; exit 1; }
 done
 
@@ -53,11 +45,11 @@ human() {
 
 TOKEN="$(curl -s -X POST "$BASE_URL/auth/login" \
   -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | jq -r .access_token)"
-[ "$TOKEN" != "null" ] && [ -n "$TOKEN" ] || { echo "login failed for $USER_EMAIL"; exit 1; }
+  -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$PASSWORD\"}" | perl -ne 'print $1 if /"access_token":"([^"]+)"/')"
+[ -n "$TOKEN" ] || { echo "login failed for $USER_EMAIL"; exit 1; }
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
-# Centre on the densest r9 cell — worst-case disc for the points feed.
+# Centre on the densest r9 cell — worst-case candidate set for the far half.
 IFS=$'\t' read -r LAT LNG < <(psql "$DATABASE_URL" -tA -F$'\t' -c "
   WITH dense AS (
     SELECT h3_r9 FROM posts WHERE published_at IS NOT NULL
@@ -68,87 +60,79 @@ IFS=$'\t' read -r LAT LNG < <(psql "$DATABASE_URL" -tA -F$'\t' -c "
 [ -n "${LAT:-}" ] || { echo "no posts found — run loadgen first"; exit 1; }
 echo "→ centre: lat=$LAT lng=$LNG"
 
-# Public, published, in-disc posts are what /posts/points/stats can return for this
-# caller — report the supply so a capped top density level reads as supply, not a bug.
-DISC="ST_DWithin(location::geography, ST_SetSRID(ST_MakePoint($LNG,$LAT),4326)::geography, 500)"
-SUPPLY="$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM posts WHERE $DISC AND deleted_at IS NULL AND published_at IS NOT NULL AND visibility='public'" | tr -d '[:space:]')"
-echo "→ in-disc public supply: $SUPPLY"
+# `since` values, from the DB clock so they're never skewed against the server's own now().
+NOW_ISO="$(psql "$DATABASE_URL" -tAc "SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" | tr -d '[:space:]')"
+BUSY_ISO="$(psql "$DATABASE_URL" -tAc "SELECT to_char((now() - interval '30 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" | tr -d '[:space:]')"
+STALE_ISO="$(psql "$DATABASE_URL" -tAc "SELECT to_char((now() - interval '2 days') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" | tr -d '[:space:]')"
 
-# ── request helper ────────────────────────────────────────────────────────────
-# --compressed: advertise gzip and decode, so %{size_download} is the compressed
-# bytes on the wire (what the Flutter client receives) while the body still parses.
+# --compressed advertises gzip and decodes, so with it %{size_download} is the compressed bytes on
+# the wire; without it the server sends the payload uncompressed, so it's the raw size.
 CURL=(curl -s --compressed "${AUTH[@]}")
-stats_url() { echo "$BASE_URL/posts/points/stats?lat=$LAT&lng=$LNG&since=$1"; }
-stats_row() { # label url → label / rows / payload / time
-  local label="$1" url="$2" t size rows
-  "${CURL[@]}" -o /dev/null "$url" || true                          # warmup
-  read -r t size < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "ERR 0")
-  # row count N from the binary header (u32 little-endian after the version byte) — same
-  # first 5 bytes as the points header, so the same unpack works. Slurp all of stdin so
-  # curl finishes writing (a short read would SIGPIPE it).
-  rows=$("${CURL[@]}" "$url" | perl -e 'local $/; my $b=<STDIN>; length($b)>=5 or exit; my($v,$n)=unpack("CV",$b); print $n' 2>/dev/null || echo '?')
-  printf "  %-14s %-8s %-10s %ss\n" "$label" "$rows" "$(human "$size")" "$t"
+stats_url() { echo "$BASE_URL/map/stats?lat=$LAT&lng=$LNG&since=$1"; }
+wire_bytes() { "${CURL[@]}" -o /dev/null -w "%{size_download}" "$1" || echo 0; }
+raw_bytes()  { curl -s "${AUTH[@]}" -o /dev/null -w "%{size_download}" "$1" || echo 0; }
+
+# Parses the v6 header + section table straight from the binary body via perl — never through a
+# bash variable, which would strip the payload's NUL bytes and corrupt the parse. Header: version
+# u8, base_time i64 = 9 bytes (stats carry no position); then section_count u8, then that many
+# { tag u8, count u32, byte_len u32 } (9 bytes each). Prints "tag count byte_len" per row.
+parse_stats_sections() {
+  perl -e '
+    local $/; my $b = <STDIN>;
+    length($b) >= 10 or exit;
+    my $off = 9;
+    my $section_count = unpack("C", substr($b, $off, 1)); $off += 1;
+    for my $i (1..$section_count) {
+      my ($tag, $count, $len) = unpack("CVV", substr($b, $off, 9)); $off += 9;
+      print "$tag $count $len\n";
+    }
+  '
 }
+section_name() { case "$1" in 3) echo "POINT_STATS";; 2) echo "FAR_CELLS";; 5) echo "REMOVED_CELLS";; *) echo "tag$1";; esac; }
 
-# ── churn helpers ─────────────────────────────────────────────────────────────
-# engagement_at is bumped by the app in code, not a trigger, so raw SQL must set it
-# too for the stats query to notice. Votes also move the score; comments don't —
-# the bare engagement_at bump models a comment (nothing for stats to actually carry).
-psql_n() { local r; r=$(psql "$DATABASE_URL" -tAc "$1" 2>/dev/null | tr -d '[:space:]'); echo "${r:-0}"; }
-
-# vote: score changes + engagement bump. ORDER BY id ASC.
-ch_vote() { psql_n "WITH t AS (
-  SELECT id FROM posts WHERE $DISC AND deleted_at IS NULL AND published_at IS NOT NULL AND visibility='public' ORDER BY id LIMIT $1),
-  upd AS (UPDATE posts p SET upvotes=upvotes+1, engagement_at=now() FROM t WHERE p.id=t.id RETURNING 1) SELECT count(*) FROM upd"; }
-# comment: engagement bump only, score untouched. ORDER BY id DESC so it hits a
-# different slice than ch_vote at equal N (no overlap to muddy an isolated batch).
-ch_comment() { psql_n "WITH t AS (
-  SELECT id FROM posts WHERE $DISC AND deleted_at IS NULL AND published_at IS NOT NULL AND visibility='public' ORDER BY id DESC LIMIT $1),
-  upd AS (UPDATE posts p SET engagement_at=now() FROM t WHERE p.id=t.id RETURNING 1) SELECT count(*) FROM upd"; }
-# vote a distinct slice [offset, offset+N) by id — marches the cumulative density sweep
-# across fresh posts so the count under a fixed `since` actually grows.
-ch_vote_at() { psql_n "WITH t AS (
-  SELECT id FROM posts WHERE $DISC AND deleted_at IS NULL AND published_at IS NOT NULL AND visibility='public' ORDER BY id OFFSET $1 LIMIT $2),
-  upd AS (UPDATE posts p SET upvotes=upvotes+1, engagement_at=now() FROM t WHERE p.id=t.id RETURNING 1) SELECT count(*) FROM upd"; }
-
-# `since` from the DB clock, microsecond precision, converted to UTC before the Z
-# (the session runs in local time; sub-second precision stops one batch bleeding into
-# the next when they land in the same wall-clock second).
-now_iso() { psql "$DATABASE_URL" -tAc "SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')" | tr -d '[:space:]'; }
-
-# ── 1. empty poll (read-only, on the clean clone) ─────────────────────────────
+# ── 1. poll legs: empty / busy / stale ────────────────────────────────────────
 {
 echo ""
-echo "── empty poll: /points/stats, since=now (fixed cost, nothing changed) ──"
-printf "  %-14s %-8s %-10s %s\n" "" "rows" "payload" "time"
-stats_row "since=now" "$(stats_url "$(now_iso)")"
-} | tee "$OUT/empty-poll.txt" || true
-
-# ── 2. churn base: vote vs comment at equal N (mutates; each isolated) ─────────
-BASE_BATCH="${BASE_BATCH:-1000}"
-{
-echo ""
-echo "── churn base: vote(N) vs comment(N) at N=$BASE_BATCH, isolated ──"
-echo "   (same query cost; every comment row is a no-op the client re-applies for nothing)"
-printf "  %-14s %-8s %-10s %s\n" "type" "rows" "payload" "time"
-s="$(now_iso)"; applied=$(ch_vote "$BASE_BATCH");    stats_row "vote($applied)"    "$(stats_url "$s")"
-s="$(now_iso)"; applied=$(ch_comment "$BASE_BATCH"); stats_row "comment($applied)" "$(stats_url "$s")"
-} | tee "$OUT/churn-base.txt" || true
-
-# ── 3. density sweep: vote-churn, cumulative under one fixed since ─────────────
-SINCE_Q="$(now_iso)"
-prev=0
-{
-echo ""
-echo "── density sweep: vote-churn accumulating under one since (supply=$SUPPLY) ──"
-printf "  %-14s %-8s %-10s %s\n" "engaged" "rows" "payload" "time"
-for level in 10 100 1000 10000 100000; do
-  delta=$((level - prev))
-  ch_vote_at "$prev" "$delta" >/dev/null
-  prev=$level
-  stats_row "$level" "$(stats_url "$SINCE_Q")"
+echo "── poll legs: /map/stats at the dense centre, differing only in \`since\` ──"
+printf "  %-8s %-24s %-9s %-9s %s\n" "leg" "since" "raw" "gzipped" "time"
+for leg in "empty $NOW_ISO" "busy $BUSY_ISO" "stale $STALE_ISO"; do
+  read -r name since <<< "$leg"
+  url="$(stats_url "$since")"
+  "${CURL[@]}" -o /dev/null "$url" >/dev/null 2>&1 || true            # warmup
+  read -r t wire < <("${CURL[@]}" -o /dev/null -w "%{time_total} %{size_download}\n" "$url" || echo "0 0")
+  raw="$(raw_bytes "$url")"
+  printf "  %-8s %-24s %-9s %-9s %ss\n" "$name" "$since" "$(human "$raw")" "$(human "$wire")" "$t"
+  echo "    sections:"
+  "${CURL[@]}" "$url" | parse_stats_sections | while read -r tag count len; do
+    printf "      %-13s count=%-8s raw_bytes=%s\n" "$(section_name "$tag")" "$count" "$(human "$len")"
+  done
 done
-} | tee "$OUT/density-sweep.txt" || true
+} | tee "$OUT/poll-legs.txt" || true
+
+# ── 2. candidacy scan cost (isolated server compute) ──────────────────────────
+# The far half's one grouped scan: which viewport cells might read differently now than at
+# `since`. EXPLAIN it at the `busy` cadence over a data-driven stand-in for the server's exact
+# lat_lng_to_cells(..., MAP_FAR_RADIUS_M) cover (5000m disc), the same substitution map-sweep.sh's
+# far-cost section makes for its own EXPLAINs.
+{
+echo ""
+echo "── candidacy cost: EXPLAIN (ANALYZE, BUFFERS) of the far candidacy scan (since=busy) ──"
+CELLS="$(psql "$DATABASE_URL" -tAc "
+  SELECT string_agg(DISTINCT quote_literal(h3_r9), ',')
+  FROM posts
+  WHERE ST_DWithin(location::geography, ST_SetSRID(ST_MakePoint($LNG,$LAT),4326)::geography, 5000)")"
+if [ -n "$CELLS" ]; then
+  psql "$DATABASE_URL" -c "EXPLAIN (ANALYZE, BUFFERS)
+    SELECT h3_r9 FROM posts
+    WHERE h3_r9 = ANY(ARRAY[$CELLS])
+      AND (engagement_at > '$BUSY_ISO'
+           OR access_at > '$BUSY_ISO'
+           OR published_at > '$BUSY_ISO'::timestamptz - interval '7 days')
+    GROUP BY h3_r9;"
+else
+  echo "  (no far-cover cells at this centre)"
+fi
+} | tee "$OUT/candidacy-cost.txt" || true
 
 echo ""
 echo "✓ done → $OUT"
