@@ -9,6 +9,12 @@ pub struct ColumnWriter {
     buf: Vec<u8>,
 }
 
+impl Default for ColumnWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ColumnWriter {
     pub fn new() -> Self {
         Self { buf: Vec::new() }

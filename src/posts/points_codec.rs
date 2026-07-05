@@ -847,8 +847,8 @@ mod tests {
             for &is_own in &[false, true] {
                 for (vis_bits, &visibility) in visibilities.iter().enumerate() {
                     for (pt_bits, post_type) in post_types.iter().enumerate() {
-                        let post_type = post_type.clone();
-                        let f = pack_flags(&row(visibility, post_type.clone(), is_friend, is_own));
+                        let post_type = *post_type;
+                        let f = pack_flags(&row(visibility, post_type, is_friend, is_own));
 
                         assert_eq!(
                             f & 0b1,
@@ -973,8 +973,8 @@ mod tests {
         assert_eq!(decoded.near.len(), 2);
         assert_eq!(decoded.near[0].id, id_a);
         assert_eq!(decoded.near[0].score, 1);
-        assert_eq!(decoded.near[0].is_friend, false);
-        assert_eq!(decoded.near[0].is_own, true);
+        assert!(!decoded.near[0].is_friend);
+        assert!(decoded.near[0].is_own);
         assert_eq!(decoded.near[0].visibility, Visibility::Public);
         assert!(matches!(decoded.near[0].post_type, PostType::Camera));
         assert_coords_close(
@@ -985,8 +985,8 @@ mod tests {
 
         assert_eq!(decoded.near[1].id, id_b);
         assert_eq!(decoded.near[1].score, 2);
-        assert_eq!(decoded.near[1].is_friend, true);
-        assert_eq!(decoded.near[1].is_own, false);
+        assert!(decoded.near[1].is_friend);
+        assert!(!decoded.near[1].is_own);
         assert_eq!(decoded.near[1].visibility, Visibility::Friends);
         assert!(matches!(decoded.near[1].post_type, PostType::Album));
         assert_coords_close(
@@ -1861,7 +1861,7 @@ mod tests {
                     base_lng,
                     snapshot(),
                     &mut near,
-                    removed_points_ids.as_mut().map(|v| v.as_mut_slice()),
+                    removed_points_ids.as_deref_mut(),
                     far.clone(),
                     removed_cells_ids.clone(),
                 );

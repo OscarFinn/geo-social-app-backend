@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 // ── Insert ────────────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub async fn insert_post(
     pool: &PgPool,
     user_id: Uuid,

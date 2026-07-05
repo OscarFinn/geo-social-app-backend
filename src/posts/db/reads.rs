@@ -254,6 +254,7 @@ pub async fn get_map_near(
 ///
 /// `/map` parks filtering, so this takes no date-range/month/friends-only params; friendship
 /// resolves via the prefetched `friends` list, shared with the far layer by the handler.
+#[allow(clippy::too_many_arguments)]
 pub async fn get_map_near_delta(
     pool: &PgPool,
     lat: f64,

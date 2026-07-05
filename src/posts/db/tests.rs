@@ -2123,7 +2123,9 @@ async fn map_far_public_signal_with_empty_guest_overlay(pool: PgPool) {
     .unwrap();
     let cell = crate::posts::geo::h3_cells(LAT, LNG).unwrap();
     // A guest passes an empty friend list: public pulse/patina still shows, the friend overlay is empty.
-    let by_cell = get_map_far(&pool, &[cell.clone()], &[]).await.unwrap();
+    let by_cell = get_map_far(&pool, std::slice::from_ref(&cell), &[])
+        .await
+        .unwrap();
     let agg = by_cell.get(&cell).expect("public post registers the cell");
     assert!(agg.patina > 0, "public posts should register patina");
     assert!(agg.pulse > 0, "recent public post should register pulse");
@@ -2154,7 +2156,9 @@ async fn map_far_includes_friend_overlay(pool: PgPool) {
     .unwrap();
     let cell = crate::posts::geo::h3_cells(LAT, LNG).unwrap();
     let friends = fetch_friend_ids(&pool, Caller::User(caller)).await.unwrap();
-    let by_cell = get_map_far(&pool, &[cell.clone()], &friends).await.unwrap();
+    let by_cell = get_map_far(&pool, std::slice::from_ref(&cell), &friends)
+        .await
+        .unwrap();
     let agg = by_cell.get(&cell).expect("friend post registers the cell");
     assert!(
         agg.friend_ids.contains(&friend),
@@ -2799,7 +2803,9 @@ async fn map_stats_delete_of_one_among_several_recomputes_lower_patina(pool: PgP
     .unwrap();
     let cell = h3_cells(LAT, LNG).unwrap();
     let friends = fetch_friend_ids(&pool, Caller::User(user)).await.unwrap();
-    let before = get_map_far(&pool, &[cell.clone()], &friends).await.unwrap();
+    let before = get_map_far(&pool, std::slice::from_ref(&cell), &friends)
+        .await
+        .unwrap();
     let patina_before = before
         .get(&cell)
         .expect("three public posts register the cell")
