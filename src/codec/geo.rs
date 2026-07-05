@@ -47,7 +47,10 @@ mod tests {
     fn scale_keeps_500m_disc_inside_the_safe_range() {
         let (lat_scale, _) = scales_for(500.0, 51.5);
         let rim_off = (500.0 / M_PER_DEG_LAT) * lat_scale;
-        assert!(rim_off <= I16_SAFE_RANGE, "rim offset {rim_off} exceeded safe range");
+        assert!(
+            rim_off <= I16_SAFE_RANGE,
+            "rim offset {rim_off} exceeded safe range"
+        );
         let precision_m = M_PER_DEG_LAT / lat_scale;
         assert!(precision_m < 0.02, "precision {precision_m}m too coarse");
     }
@@ -56,7 +59,10 @@ mod tests {
     fn longitude_scale_is_cosine_corrected() {
         let (lat_scale, lng_scale) = scales_for(500.0, 60.0);
         let ratio = lng_scale / lat_scale;
-        assert!((ratio - 0.5).abs() < 0.01, "cos(60°) correction wrong: {ratio}");
+        assert!(
+            (ratio - 0.5).abs() < 0.01,
+            "cos(60°) correction wrong: {ratio}"
+        );
     }
 
     #[test]

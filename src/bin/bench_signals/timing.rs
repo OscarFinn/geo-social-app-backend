@@ -9,13 +9,20 @@ use chrono::{DateTime, Duration, Utc};
 /// `date_trunc('month', published_at)` values — exactly what `active_months` counts.
 pub fn round_robin_months(now: DateTime<Utc>, total: usize, months: i64) -> Vec<DateTime<Utc>> {
     let m = months.max(1);
-    (0..total).map(|i| now - Duration::days(32 * ((i as i64) % m))).collect()
+    (0..total)
+        .map(|i| now - Duration::days(32 * ((i as i64) % m)))
+        .collect()
 }
 
 /// `n` timestamps spaced evenly across `[now - max_ago, now - min_ago]`, inclusive of both ends
 /// (post `0` is the newest, at `min_ago`; post `n-1` is the oldest, at `max_ago`). A single post
 /// lands at `min_ago`.
-pub fn uniform_spread_range(now: DateTime<Utc>, n: usize, min_ago: Duration, max_ago: Duration) -> Vec<DateTime<Utc>> {
+pub fn uniform_spread_range(
+    now: DateTime<Utc>,
+    n: usize,
+    min_ago: Duration,
+    max_ago: Duration,
+) -> Vec<DateTime<Utc>> {
     if n == 0 {
         return Vec::new();
     }
@@ -110,7 +117,10 @@ mod tests {
 
     #[test]
     fn largest_remainder_sums_to_total() {
-        let shares = largest_remainder_weighted(10_000, &(1..=1000).map(|k| 1.0 / k as f64).collect::<Vec<_>>());
+        let shares = largest_remainder_weighted(
+            10_000,
+            &(1..=1000).map(|k| 1.0 / k as f64).collect::<Vec<_>>(),
+        );
         assert_eq!(shares.iter().sum::<i64>(), 10_000);
         assert!(shares.iter().all(|&s| s >= 1));
     }

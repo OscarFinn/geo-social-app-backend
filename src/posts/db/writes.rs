@@ -1,9 +1,9 @@
-use sqlx::{PgPool, QueryBuilder, Row};
-use uuid::Uuid;
-use crate::{auth::middleware::Caller, common::forbidden_or_not_found, error::AppError};
-use super::{post_visible_to, recalculate_vote_counts, SOFT_DELETE_DAYS};
 use super::super::geo::h3_cells;
 use super::super::models::{EditPostRequest, PostType, Visibility};
+use super::{SOFT_DELETE_DAYS, post_visible_to, recalculate_vote_counts};
+use crate::{auth::middleware::Caller, common::forbidden_or_not_found, error::AppError};
+use sqlx::{PgPool, QueryBuilder, Row};
+use uuid::Uuid;
 
 // ── Insert ────────────────────────────────────────────────────────────────────
 
@@ -59,7 +59,9 @@ pub async fn apply_vote(
                      ELSE votes.created_at
                  END",
     )
-    .bind(user_id).bind(post_id).bind(direction)
+    .bind(user_id)
+    .bind(post_id)
+    .bind(direction)
     .execute(&mut *tx)
     .await
     .map_err(|e| match e {
@@ -83,7 +85,8 @@ pub async fn remove_vote(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result<
     }
 
     sqlx::query("DELETE FROM votes WHERE user_id = $1 AND post_id = $2")
-        .bind(user_id).bind(post_id)
+        .bind(user_id)
+        .bind(post_id)
         .execute(&mut *tx)
         .await?;
 
@@ -139,7 +142,9 @@ pub async fn restore_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result
            AND deleted_at IS NOT NULL
            AND deleted_at > now() - make_interval(days => $3)",
     )
-    .bind(post_id).bind(user_id).bind(SOFT_DELETE_DAYS)
+    .bind(post_id)
+    .bind(user_id)
+    .bind(SOFT_DELETE_DAYS)
     .execute(pool)
     .await?;
 
@@ -164,7 +169,8 @@ pub async fn hard_delete_post(
         "DELETE FROM posts WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL
          RETURNING image_url",
     )
-    .bind(post_id).bind(user_id)
+    .bind(post_id)
+    .bind(user_id)
     .fetch_optional(pool)
     .await?;
 
@@ -172,10 +178,11 @@ pub async fn hard_delete_post(
         Some((image_url,)) => Ok(image_url),
         // No row deleted: distinguish "not yours" (403) from "doesn't exist" (404).
         None => {
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
-                .bind(post_id)
-                .fetch_one(pool)
-                .await?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+                    .bind(post_id)
+                    .fetch_one(pool)
+                    .await?;
             Err(forbidden_or_not_found(exists))
         }
     }
@@ -194,15 +201,22 @@ pub async fn publish_draft(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Resul
 
     match body {
         None => {
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
-                .bind(post_id).fetch_one(pool).await?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM posts WHERE id = $1)")
+                    .bind(post_id)
+                    .fetch_one(pool)
+                    .await?;
             return Err(forbidden_or_not_found(exists));
         }
         Some(ref b) if b.trim().is_empty() => {
-            return Err(AppError::BadRequest("cannot publish a post with an empty body".into()));
+            return Err(AppError::BadRequest(
+                "cannot publish a post with an empty body".into(),
+            ));
         }
         Some(ref b) if b.chars().count() > 1000 => {
-            return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+            return Err(AppError::BadRequest(
+                "body cannot exceed 1000 characters".into(),
+            ));
         }
         _ => {}
     }
@@ -224,12 +238,11 @@ pub async fn edit_post(
     user_id: Uuid,
     req: &EditPostRequest,
 ) -> Result<(), AppError> {
-    let row = sqlx::query(
-        "SELECT user_id, published_at FROM posts WHERE id = $1 AND deleted_at IS NULL",
-    )
-    .bind(post_id)
-    .fetch_optional(pool)
-    .await?;
+    let row =
+        sqlx::query("SELECT user_id, published_at FROM posts WHERE id = $1 AND deleted_at IS NULL")
+            .bind(post_id)
+            .fetch_optional(pool)
+            .await?;
 
     let row = row.ok_or(AppError::NotFound)?;
     let owner: Uuid = row.get("user_id");
@@ -244,7 +257,9 @@ pub async fn edit_post(
             return Err(AppError::Forbidden);
         }
         if b.chars().count() > 1000 {
-            return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+            return Err(AppError::BadRequest(
+                "body cannot exceed 1000 characters".into(),
+            ));
         }
     }
 
@@ -259,11 +274,16 @@ pub async fn edit_post(
         needs_comma = true;
     }
     if let Some(v) = req.visibility {
-        if needs_comma { qb.push(", "); }
+        if needs_comma {
+            qb.push(", ");
+        }
         qb.push("visibility = ").push_bind(v);
         qb.push(", access_at = now()");
     }
-    qb.push(" WHERE id = ").push_bind(post_id).push(" AND user_id = ").push_bind(user_id);
+    qb.push(" WHERE id = ")
+        .push_bind(post_id)
+        .push(" AND user_id = ")
+        .push_bind(user_id);
     qb.build().execute(pool).await?;
 
     Ok(())

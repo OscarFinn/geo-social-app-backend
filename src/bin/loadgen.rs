@@ -26,24 +26,24 @@ const SIGMA_M: f64 = 300.0;
 // coverage. Posts cluster around each user's home anchor.
 const ANCHORS: &[(&str, f64, f64)] = &[
     // From seed.rs
-    ("Soho",           51.5130, -0.1310),
-    ("Covent Garden",  51.5120, -0.1230),
-    ("Camden",         51.5410, -0.1430),
-    ("Shoreditch",     51.5240, -0.0790),
-    ("South Bank",     51.5060, -0.1150),
-    ("Canary Wharf",   51.5040,  0.0200),
-    ("Westminster",    51.5000, -0.1270),
-    ("Hackney",        51.5450, -0.0570),
-    ("Brixton",        51.4620, -0.1150),
-    ("Greenwich",      51.4810,  0.0070),
+    ("Soho", 51.5130, -0.1310),
+    ("Covent Garden", 51.5120, -0.1230),
+    ("Camden", 51.5410, -0.1430),
+    ("Shoreditch", 51.5240, -0.0790),
+    ("South Bank", 51.5060, -0.1150),
+    ("Canary Wharf", 51.5040, 0.0200),
+    ("Westminster", 51.5000, -0.1270),
+    ("Hackney", 51.5450, -0.0570),
+    ("Brixton", 51.4620, -0.1150),
+    ("Greenwich", 51.4810, 0.0070),
     // Extended
-    ("Islington",      51.5362, -0.1033),
-    ("Notting Hill",   51.5140, -0.2000),
-    ("Peckham",        51.4740, -0.0690),
-    ("Bethnal Green",  51.5282, -0.0546),
-    ("Putney",         51.4614, -0.2161),
-    ("Dalston",        51.5466, -0.0757),
-    ("Vauxhall",       51.4855, -0.1228),
+    ("Islington", 51.5362, -0.1033),
+    ("Notting Hill", 51.5140, -0.2000),
+    ("Peckham", 51.4740, -0.0690),
+    ("Bethnal Green", 51.5282, -0.0546),
+    ("Putney", 51.4614, -0.2161),
+    ("Dalston", 51.5466, -0.0757),
+    ("Vauxhall", 51.4855, -0.1228),
 ];
 
 // ── Uniform-density corridor (movement-delta benchmarking) ─────────────────────
@@ -56,8 +56,8 @@ const ANCHORS: &[(&str, f64, f64)] = &[
 // leg to (CORRIDOR_LAT, CORRIDOR_LNG); keep these in sync with benchmarks/map-sweep.sh.
 const CORRIDOR_LAT: f64 = 51.8000;
 const CORRIDOR_LNG: f64 = -0.1000;
-const CORRIDOR_SOUTH_M: f64 = 500.0;   // south of the start point (the disc at move = 0)
-const CORRIDOR_NORTH_M: f64 = 1500.0;  // 1000 m move + the 500 m disc at the far end
+const CORRIDOR_SOUTH_M: f64 = 500.0; // south of the start point (the disc at move = 0)
+const CORRIDOR_NORTH_M: f64 = 1500.0; // 1000 m move + the 500 m disc at the far end
 const CORRIDOR_HALF_WIDTH_M: f64 = 600.0;
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
@@ -114,7 +114,14 @@ impl Config {
             i += 1;
         }
 
-        Config { users, posts, seed, truncate, around, corridor }
+        Config {
+            users,
+            posts,
+            seed,
+            truncate,
+            around,
+            corridor,
+        }
     }
 }
 
@@ -148,7 +155,10 @@ fn skewed_count<R: Rng>(rng: &mut R, mean: f64, cap: usize) -> usize {
 // ── COPY text helpers ─────────────────────────────────────────────────────────
 fn col_str(buf: &mut String, val: &str) {
     // Escape backslash and tab in COPY text format so we never corrupt a row.
-    let escaped = val.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+    let escaped = val
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n");
     buf.push_str(&escaped);
     buf.push('\t');
 }
@@ -204,8 +214,8 @@ struct Post {
     lng: f64,
     h3_r9: String,
     image_url: Option<String>,
-    post_type: &'static str,   // 'camera' | 'album' | 'text_only'
-    visibility: &'static str,  // 'public' | 'friends' | 'private'
+    post_type: &'static str,  // 'camera' | 'album' | 'text_only'
+    visibility: &'static str, // 'public' | 'friends' | 'private'
     pinned_at: DateTime<Utc>,
     published_at: Option<DateTime<Utc>>,
     engagement_at: DateTime<Utc>,
@@ -249,7 +259,8 @@ const FIRST_NAMES: &[&str] = &[
 ];
 const LAST_NAMES: &[&str] = &[
     "Smith", "Jones", "Garcia", "Nguyen", "Patel", "Kim", "Muller", "Rossi", "Silva", "Khan",
-    "Walker", "Hayes", "Brooks", "Reed", "Foster", "Bennett", "Murphy", "Sullivan", "Ellis", "Ward",
+    "Walker", "Hayes", "Brooks", "Reed", "Foster", "Bennett", "Murphy", "Sullivan", "Ellis",
+    "Ward",
 ];
 const BIOS: &[&str] = &[
     "Local explorer and coffee enthusiast.",
@@ -266,7 +277,13 @@ const BIOS: &[&str] = &[
 // (user0) always has non-empty /me/friend-requests lists.
 const GUARANTEED_REQ_USERS: usize = 16;
 
-fn generate_users(cfg: &Config, rng: &mut StdRng, anchors: &[(&str, f64, f64)], pinned_anchor: Option<usize>, offset: usize) -> Vec<User> {
+fn generate_users(
+    cfg: &Config,
+    rng: &mut StdRng,
+    anchors: &[(&str, f64, f64)],
+    pinned_anchor: Option<usize>,
+    offset: usize,
+) -> Vec<User> {
     let now = Utc::now();
     (0..cfg.users)
         .map(|i| {
@@ -297,7 +314,12 @@ fn generate_users(cfg: &Config, rng: &mut StdRng, anchors: &[(&str, f64, f64)], 
         .collect()
 }
 
-fn generate_posts(cfg: &Config, rng: &mut StdRng, users: &[User], anchors: &[(&str, f64, f64)]) -> Vec<Post> {
+fn generate_posts(
+    cfg: &Config,
+    rng: &mut StdRng,
+    users: &[User],
+    anchors: &[(&str, f64, f64)],
+) -> Vec<Post> {
     let now = Utc::now();
     let two_years_secs = 2 * 365 * 86400i64;
 
@@ -437,7 +459,11 @@ fn generate_votes(rng: &mut StdRng, users: &[User], posts: &[Post]) -> Vec<Vote>
         }
 
         for voter_idx in seen {
-            let direction = if rng.r#gen::<f64>() < 0.85 { "up" } else { "down" };
+            let direction = if rng.r#gen::<f64>() < 0.85 {
+                "up"
+            } else {
+                "down"
+            };
             let created_at = post
                 .published_at
                 .map(|p| p + Duration::seconds(rng.gen_range(0..86400 * 30)))
@@ -494,7 +520,11 @@ fn generate_comments(rng: &mut StdRng, users: &[User], posts: &[Post]) -> Vec<Co
     comments
 }
 
-fn generate_friendships(rng: &mut StdRng, users: &[User], anchors: &[(&str, f64, f64)]) -> Vec<Friendship> {
+fn generate_friendships(
+    rng: &mut StdRng,
+    users: &[User],
+    anchors: &[(&str, f64, f64)],
+) -> Vec<Friendship> {
     let now = Utc::now();
     // Group user indices by anchor for same-anchor bias
     let mut by_anchor: Vec<Vec<usize>> = vec![Vec::new(); anchors.len()];
@@ -580,8 +610,10 @@ fn generate_friend_requests(
     let now = Utc::now();
 
     // Directed friendship edges (both directions are already present in `friendships`).
-    let friends: HashSet<(Uuid, Uuid)> =
-        friendships.iter().map(|f| (f.user_id, f.friend_id)).collect();
+    let friends: HashSet<(Uuid, Uuid)> = friendships
+        .iter()
+        .map(|f| (f.user_id, f.friend_id))
+        .collect();
 
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
     let mut requests = Vec::new();
@@ -593,7 +625,16 @@ fn generate_friend_requests(
             let out = rng.gen_range(0..users.len());
             push_request(rng, now, users, &friends, &mut seen, &mut requests, i, out);
             let incoming = rng.gen_range(0..users.len());
-            push_request(rng, now, users, &friends, &mut seen, &mut requests, incoming, i);
+            push_request(
+                rng,
+                now,
+                users,
+                &friends,
+                &mut seen,
+                &mut requests,
+                incoming,
+                i,
+            );
         }
     }
 
@@ -715,15 +756,24 @@ async fn main() -> anyhow::Result<()> {
             let fields: Vec<&str> = part.splitn(3, ':').collect();
             match fields.as_slice() {
                 [name, lat, lng] => {
-                    let lat = lat.trim().parse::<f64>().expect("LOADGEN_EXTRA_ANCHORS: invalid lat");
-                    let lng = lng.trim().parse::<f64>().expect("LOADGEN_EXTRA_ANCHORS: invalid lng");
+                    let lat = lat
+                        .trim()
+                        .parse::<f64>()
+                        .expect("LOADGEN_EXTRA_ANCHORS: invalid lat");
+                    let lng = lng
+                        .trim()
+                        .parse::<f64>()
+                        .expect("LOADGEN_EXTRA_ANCHORS: invalid lng");
                     extra_anchors.push((name.trim().to_string(), lat, lng));
                 }
                 _ => panic!("LOADGEN_EXTRA_ANCHORS: expected Name:lat:lng, got {part:?}"),
             }
         }
     }
-    let extra_refs: Vec<(&str, f64, f64)> = extra_anchors.iter().map(|(n, lat, lng)| (n.as_str(), *lat, *lng)).collect();
+    let extra_refs: Vec<(&str, f64, f64)> = extra_anchors
+        .iter()
+        .map(|(n, lat, lng)| (n.as_str(), *lat, *lng))
+        .collect();
     let anchors: Vec<(&str, f64, f64)> = ANCHORS.iter().copied().chain(extra_refs).collect();
 
     let pinned_anchor = cfg.around.as_deref().map(|name| {
@@ -732,20 +782,32 @@ async fn main() -> anyhow::Result<()> {
             .position(|(n, _, _)| n.eq_ignore_ascii_case(name))
             .unwrap_or_else(|| {
                 let names: Vec<&str> = anchors.iter().map(|(n, _, _)| *n).collect();
-                panic!("--around {name:?} not found; available: {}", names.join(", "))
+                panic!(
+                    "--around {name:?} not found; available: {}",
+                    names.join(", ")
+                )
             })
     });
 
     println!(
         "loadgen: {} users / {} posts / seed {} / truncate={} / anchors={}{}",
-        cfg.users, cfg.posts, cfg.seed, cfg.truncate, anchors.len(),
-        pinned_anchor.map(|i| format!(" / around={}", anchors[i].0)).unwrap_or_default(),
+        cfg.users,
+        cfg.posts,
+        cfg.seed,
+        cfg.truncate,
+        anchors.len(),
+        pinned_anchor
+            .map(|i| format!(" / around={}", anchors[i].0))
+            .unwrap_or_default(),
     );
 
     let total_start = Instant::now();
 
     // ── Pool ────────────────────────────────────────────────────────────────
-    let pool = PgPoolOptions::new().max_connections(2).connect(&url).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await?;
     let mut conn = pool.acquire().await?;
 
     // ── User offset ──────────────────────────────────────────────────────────
@@ -811,7 +873,11 @@ async fn main() -> anyhow::Result<()> {
     print!("Generating friendships... ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let friendships = generate_friendships(&mut rng, &users, &anchors);
-    println!("{} rows ({} pairs) done", friendships.len(), friendships.len() / 2);
+    println!(
+        "{} rows ({} pairs) done",
+        friendships.len(),
+        friendships.len() / 2
+    );
 
     print!("Generating friend requests... ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -821,11 +887,9 @@ async fn main() -> anyhow::Result<()> {
     // ── Truncate ─────────────────────────────────────────────────────────────
     if cfg.truncate {
         println!("Truncating tables...");
-        sqlx::query(
-            "TRUNCATE friend_requests, friendships, votes, comments, posts, users CASCADE",
-        )
-        .execute(&mut *conn)
-        .await?;
+        sqlx::query("TRUNCATE friend_requests, friendships, votes, comments, posts, users CASCADE")
+            .execute(&mut *conn)
+            .await?;
     }
 
     // ── COPY users ───────────────────────────────────────────────────────────

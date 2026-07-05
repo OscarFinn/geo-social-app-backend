@@ -3,16 +3,19 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::{
+    db::READABLE_RADIUS_M,
+    models::{PointStats, PostType, Visibility},
+};
 use crate::codec::{
     columns::ColumnWriter,
     container::{
-        write_sections, Section, SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_POINT_STATS,
-        SECTION_REMOVED_CELLS, SECTION_REMOVED_POINTS,
+        SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_POINT_STATS, SECTION_REMOVED_CELLS,
+        SECTION_REMOVED_POINTS, Section, write_sections,
     },
     geo,
     time::delta_seconds,
 };
-use super::{db::READABLE_RADIUS_M, models::{PointStats, PostType, Visibility}};
 
 /// A readable point fetched for the binary points payload. Omits `user_id`, which must not reach
 /// the client; the four flag fields are packed into one byte by [`pack_flags`].
@@ -81,7 +84,9 @@ fn write_point_columns(
     // score column
     w.write_column(rows, |w, r| w.write_i32(r.score));
     // pub_delta column
-    w.write_column(rows, |w, r| w.write_u32(delta_seconds(snapshot_at, r.published_at)));
+    w.write_column(rows, |w, r| {
+        w.write_u32(delta_seconds(snapshot_at, r.published_at))
+    });
     // flags column
     w.write_column(rows, |w, r| w.write_u8(pack_flags(r)));
 }
@@ -174,7 +179,15 @@ pub fn encode_map(
     // NEAR_POINTS section body — its own writer so write_point_columns can stay ignorant of the
     // section-table framing wrapped around it.
     let mut near_w = ColumnWriter::with_capacity(near.len() * 29);
-    write_point_columns(&mut near_w, near, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
+    write_point_columns(
+        &mut near_w,
+        near,
+        base_lat,
+        base_lng,
+        lat_scale,
+        lng_scale,
+        snapshot_at,
+    );
     let near_section = Section::new(SECTION_NEAR_POINTS, near.len() as u32, near_w.finish());
 
     match far {
@@ -253,8 +266,20 @@ pub fn encode_map_delta(
     let mut sections: Vec<Section> = Vec::with_capacity(4);
 
     let mut near_w = ColumnWriter::with_capacity(near_upserts.len() * 29);
-    write_point_columns(&mut near_w, near_upserts, base_lat, base_lng, lat_scale, lng_scale, snapshot_at);
-    sections.push(Section::new(SECTION_NEAR_POINTS, near_upserts.len() as u32, near_w.finish()));
+    write_point_columns(
+        &mut near_w,
+        near_upserts,
+        base_lat,
+        base_lng,
+        lat_scale,
+        lng_scale,
+        snapshot_at,
+    );
+    sections.push(Section::new(
+        SECTION_NEAR_POINTS,
+        near_upserts.len() as u32,
+        near_w.finish(),
+    ));
 
     if let Some(removed) = removed_points {
         let (count, body) = encode_removed_ids(removed);
@@ -344,7 +369,9 @@ mod tests {
     // an executable spec for the real client's merge rules.
 
     use crate::codec::columns::ColumnReader;
-    use crate::codec::container::{SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_REMOVED_CELLS, SECTION_REMOVED_POINTS};
+    use crate::codec::container::{
+        SECTION_FAR_CELLS, SECTION_NEAR_POINTS, SECTION_REMOVED_CELLS, SECTION_REMOVED_POINTS,
+    };
     use std::collections::HashMap;
 
     /// The fixed 41-byte prefix shared by `encode_map` and `encode_map_delta`: disc centre,
@@ -426,17 +453,27 @@ mod tests {
     /// Reads the `write_sections` framing (section count, then the `{tag, count, byte_len}`
     /// table) and returns each section keyed by tag. Bodies are located by walking the table's
     /// `byte_len`s in order, exactly as `write_sections` concatenated them.
-    fn decode_sections<'a>(r: &mut ColumnReader<'a>, buf: &'a [u8]) -> HashMap<u8, DecodedSection<'a>> {
+    fn decode_sections<'a>(
+        r: &mut ColumnReader<'a>,
+        buf: &'a [u8],
+    ) -> HashMap<u8, DecodedSection<'a>> {
         let section_count = r.read_u8();
-        let table: Vec<(u8, u32, u32)> =
-            (0..section_count).map(|_| (r.read_u8(), r.read_u32(), r.read_u32())).collect();
+        let table: Vec<(u8, u32, u32)> = (0..section_count)
+            .map(|_| (r.read_u8(), r.read_u32(), r.read_u32()))
+            .collect();
 
         let mut sections = HashMap::with_capacity(table.len());
         let mut offset = r.position();
         for (tag, count, byte_len) in table {
             let start = offset;
             let end = start + byte_len as usize;
-            sections.insert(tag, DecodedSection { count, body: &buf[start..end] });
+            sections.insert(
+                tag,
+                DecodedSection {
+                    count,
+                    body: &buf[start..end],
+                },
+            );
             offset = end;
         }
         sections
@@ -538,7 +575,11 @@ mod tests {
         (0..n)
             .map(|i| {
                 let start = friend_offs[i] as usize;
-                let end = if i + 1 < n { friend_offs[i + 1] as usize } else { total_friends as usize };
+                let end = if i + 1 < n {
+                    friend_offs[i + 1] as usize
+                } else {
+                    total_friends as usize
+                };
                 DecodedCell {
                     cell_id: cell_ids[i],
                     pulse: pulses[i],
@@ -554,13 +595,20 @@ mod tests {
     fn decode_map(buf: &[u8]) -> DecodedMap {
         let mut r = ColumnReader::new(buf);
         let header = decode_header(&mut r);
-        assert_eq!(header.version, 4, "decode_map called on a non-version-4 payload");
+        assert_eq!(
+            header.version, 4,
+            "decode_map called on a non-version-4 payload"
+        );
 
         let sections = decode_sections(&mut r, buf);
 
-        let near_section = sections.get(&SECTION_NEAR_POINTS).expect("NEAR_POINTS is always present");
+        let near_section = sections
+            .get(&SECTION_NEAR_POINTS)
+            .expect("NEAR_POINTS is always present");
         let near = decode_near_points(near_section.body, near_section.count, &header);
-        let far = sections.get(&SECTION_FAR_CELLS).map(|s| decode_far_cells(s.body, s.count));
+        let far = sections
+            .get(&SECTION_FAR_CELLS)
+            .map(|s| decode_far_cells(s.body, s.count));
 
         DecodedMap { header, near, far }
     }
@@ -572,19 +620,34 @@ mod tests {
     fn decode_delta(buf: &[u8]) -> DecodedDelta {
         let mut r = ColumnReader::new(buf);
         let header = decode_header(&mut r);
-        assert_eq!(header.version, 5, "decode_delta called on a non-version-5 payload");
+        assert_eq!(
+            header.version, 5,
+            "decode_delta called on a non-version-5 payload"
+        );
 
         let sections = decode_sections(&mut r, buf);
 
-        let near_section = sections.get(&SECTION_NEAR_POINTS).expect("NEAR_POINTS is always present");
+        let near_section = sections
+            .get(&SECTION_NEAR_POINTS)
+            .expect("NEAR_POINTS is always present");
         let near = decode_near_points(near_section.body, near_section.count, &header);
-        let removed_points =
-            sections.get(&SECTION_REMOVED_POINTS).map(|s| decode_removed_points(s.body, s.count));
-        let far = sections.get(&SECTION_FAR_CELLS).map(|s| decode_far_cells(s.body, s.count));
-        let removed_cells =
-            sections.get(&SECTION_REMOVED_CELLS).map(|s| decode_removed_cells(s.body, s.count));
+        let removed_points = sections
+            .get(&SECTION_REMOVED_POINTS)
+            .map(|s| decode_removed_points(s.body, s.count));
+        let far = sections
+            .get(&SECTION_FAR_CELLS)
+            .map(|s| decode_far_cells(s.body, s.count));
+        let removed_cells = sections
+            .get(&SECTION_REMOVED_CELLS)
+            .map(|s| decode_removed_cells(s.body, s.count));
 
-        DecodedDelta { header, near, removed_points, far, removed_cells }
+        DecodedDelta {
+            header,
+            near,
+            removed_points,
+            far,
+            removed_cells,
+        }
     }
 
     // ── /map/stats (version 6) decoder ──────────────────────────────────────────
@@ -598,7 +661,10 @@ mod tests {
     }
 
     fn decode_stats_header(r: &mut ColumnReader) -> DecodedStatsHeader {
-        DecodedStatsHeader { version: r.read_u8(), base_time: r.read_i64() }
+        DecodedStatsHeader {
+            version: r.read_u8(),
+            base_time: r.read_i64(),
+        }
     }
 
     /// One decoded `POINT_STATS` row: a held marker's id and its new score.
@@ -625,7 +691,12 @@ mod tests {
         let mut r = ColumnReader::new(body);
         let ids: Vec<Uuid> = (0..n).map(|_| Uuid::from_bytes(r.read_id())).collect();
         let scores: Vec<i32> = (0..n).map(|_| r.read_i32()).collect();
-        (0..n).map(|i| DecodedPointStat { id: ids[i], score: scores[i] }).collect()
+        (0..n)
+            .map(|i| DecodedPointStat {
+                id: ids[i],
+                score: scores[i],
+            })
+            .collect()
     }
 
     /// Inverts [`encode_map_stats`]: decodes the slim version-6 header, then each section if
@@ -634,7 +705,10 @@ mod tests {
     fn decode_map_stats(buf: &[u8]) -> DecodedStats {
         let mut r = ColumnReader::new(buf);
         let header = decode_stats_header(&mut r);
-        assert_eq!(header.version, 6, "decode_map_stats called on a non-version-6 payload");
+        assert_eq!(
+            header.version, 6,
+            "decode_map_stats called on a non-version-6 payload"
+        );
 
         let sections = decode_sections(&mut r, buf);
 
@@ -642,13 +716,21 @@ mod tests {
             .get(&SECTION_POINT_STATS)
             .map(|s| decode_point_stats(s.body, s.count))
             .unwrap_or_default();
-        let far = sections.get(&SECTION_FAR_CELLS).map(|s| decode_far_cells(s.body, s.count)).unwrap_or_default();
+        let far = sections
+            .get(&SECTION_FAR_CELLS)
+            .map(|s| decode_far_cells(s.body, s.count))
+            .unwrap_or_default();
         let removed_cells = sections
             .get(&SECTION_REMOVED_CELLS)
             .map(|s| decode_removed_cells(s.body, s.count))
             .unwrap_or_default();
 
-        DecodedStats { header, point_stats, far, removed_cells }
+        DecodedStats {
+            header,
+            point_stats,
+            far,
+            removed_cells,
+        }
     }
 
     /// A reference client's in-memory view of the map: near points and far cells, each keyed for
@@ -663,7 +745,12 @@ mod tests {
         /// Seeds state from a full `/map` load.
         fn from_map(m: DecodedMap) -> Self {
             let near = m.near.into_iter().map(|p| (p.id, p)).collect();
-            let far = m.far.unwrap_or_default().into_iter().map(|c| (c.cell_id, c)).collect();
+            let far = m
+                .far
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| (c.cell_id, c))
+                .collect();
             Self { near, far }
         }
 
@@ -715,7 +802,12 @@ mod tests {
         }
     }
 
-    fn row(visibility: Visibility, post_type: PostType, is_friend: bool, is_own: bool) -> NearPoint {
+    fn row(
+        visibility: Visibility,
+        post_type: PostType,
+        is_friend: bool,
+        is_own: bool,
+    ) -> NearPoint {
         NearPoint {
             id: Uuid::nil(),
             lat: 0.0,
@@ -758,10 +850,26 @@ mod tests {
                         let post_type = post_type.clone();
                         let f = pack_flags(&row(visibility, post_type.clone(), is_friend, is_own));
 
-                        assert_eq!(f & 0b1, is_friend as u8, "is_friend bit for {visibility:?}/{post_type:?}");
-                        assert_eq!((f >> 1) & 0b1, is_own as u8, "is_own bit for {visibility:?}/{post_type:?}");
-                        assert_eq!((f >> 2) & 0b11, vis_bits as u8, "visibility bits for {visibility:?}");
-                        assert_eq!((f >> 4) & 0b11, pt_bits as u8, "post_type bits for {post_type:?}");
+                        assert_eq!(
+                            f & 0b1,
+                            is_friend as u8,
+                            "is_friend bit for {visibility:?}/{post_type:?}"
+                        );
+                        assert_eq!(
+                            (f >> 1) & 0b1,
+                            is_own as u8,
+                            "is_own bit for {visibility:?}/{post_type:?}"
+                        );
+                        assert_eq!(
+                            (f >> 2) & 0b11,
+                            vis_bits as u8,
+                            "visibility bits for {visibility:?}"
+                        );
+                        assert_eq!(
+                            (f >> 4) & 0b11,
+                            pt_bits as u8,
+                            "post_type bits for {post_type:?}"
+                        );
                         assert_eq!((f >> 6) & 0b11, 0, "bits 6-7 must stay zero");
                     }
                 }
@@ -775,8 +883,14 @@ mod tests {
     const COORD_EPS_DEG: f64 = 1e-4;
 
     fn assert_coords_close(actual: (f64, f64), expected: (f64, f64), what: &str) {
-        assert!((actual.0 - expected.0).abs() < COORD_EPS_DEG, "{what} lat: {actual:?} vs {expected:?}");
-        assert!((actual.1 - expected.1).abs() < COORD_EPS_DEG, "{what} lng: {actual:?} vs {expected:?}");
+        assert!(
+            (actual.0 - expected.0).abs() < COORD_EPS_DEG,
+            "{what} lat: {actual:?} vs {expected:?}"
+        );
+        assert!(
+            (actual.1 - expected.1).abs() < COORD_EPS_DEG,
+            "{what} lng: {actual:?} vs {expected:?}"
+        );
     }
 
     /// Verifies the `/map` FullGrid case through the decoder: version-4 header, both sections
@@ -794,8 +908,28 @@ mod tests {
         let id_a = uuid!("00000000-0000-0000-0000-000000000001");
         let id_b = uuid!("00000000-0000-0000-0000-000000000002");
         let mut near = vec![
-            NearPoint { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: snapshot_at, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
-            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
+            NearPoint {
+                id: id_b,
+                lat: base_lat,
+                lng: base_lng,
+                score: 2,
+                published_at: snapshot_at,
+                is_friend: true,
+                is_own: false,
+                visibility: Visibility::Friends,
+                post_type: PostType::Album,
+            },
+            NearPoint {
+                id: id_a,
+                lat: base_lat,
+                lng: base_lng,
+                score: 1,
+                published_at: snapshot_at,
+                is_friend: false,
+                is_own: true,
+                visibility: Visibility::Public,
+                post_type: PostType::Camera,
+            },
         ];
 
         let friend_1 = uuid!("00000000-0000-0000-0000-0000000000f1");
@@ -803,17 +937,37 @@ mod tests {
         // Deliberately out of cell-id order and with one empty-friend cell, to verify both the
         // cell sort and the CSR offset math (including the zero-friend edge case).
         let far = Some(vec![
-            FarCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] },
-            FarCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
+            FarCell {
+                cell_id: 200,
+                pulse: 10,
+                patina: 20,
+                friend_ids: vec![],
+            },
+            FarCell {
+                cell_id: 100,
+                pulse: 5,
+                patina: 9,
+                friend_ids: vec![friend_1, friend_2],
+            },
         ]);
 
         let buf = encode_map(base_lat, base_lng, snapshot_at, &mut near, far);
         let decoded = decode_map(&buf);
 
         assert_eq!(decoded.header.version, 4);
-        assert!((decoded.header.base_lat - base_lat).abs() < 1e-15, "base_lat");
-        assert!((decoded.header.base_lng - base_lng).abs() < 1e-15, "base_lng");
-        assert_eq!(decoded.header.base_time, snapshot_at.timestamp(), "base_time");
+        assert!(
+            (decoded.header.base_lat - base_lat).abs() < 1e-15,
+            "base_lat"
+        );
+        assert!(
+            (decoded.header.base_lng - base_lng).abs() < 1e-15,
+            "base_lng"
+        );
+        assert_eq!(
+            decoded.header.base_time,
+            snapshot_at.timestamp(),
+            "base_time"
+        );
 
         // NEAR_POINTS — id-sorted (a, b), each field recovered.
         assert_eq!(decoded.near.len(), 2);
@@ -823,7 +977,11 @@ mod tests {
         assert_eq!(decoded.near[0].is_own, true);
         assert_eq!(decoded.near[0].visibility, Visibility::Public);
         assert!(matches!(decoded.near[0].post_type, PostType::Camera));
-        assert_coords_close((decoded.near[0].lat, decoded.near[0].lng), (base_lat, base_lng), "point a");
+        assert_coords_close(
+            (decoded.near[0].lat, decoded.near[0].lng),
+            (base_lat, base_lng),
+            "point a",
+        );
 
         assert_eq!(decoded.near[1].id, id_b);
         assert_eq!(decoded.near[1].score, 2);
@@ -831,14 +989,34 @@ mod tests {
         assert_eq!(decoded.near[1].is_own, false);
         assert_eq!(decoded.near[1].visibility, Visibility::Friends);
         assert!(matches!(decoded.near[1].post_type, PostType::Album));
-        assert_coords_close((decoded.near[1].lat, decoded.near[1].lng), (base_lat, base_lng), "point b");
+        assert_coords_close(
+            (decoded.near[1].lat, decoded.near[1].lng),
+            (base_lat, base_lng),
+            "point b",
+        );
 
         // FAR_CELLS — cell-id sorted (100, 200); CSR offsets recover each friend slice exactly,
         // including cell 200's zero-friend edge case.
         let far = decoded.far.expect("far section present");
         assert_eq!(far.len(), 2);
-        assert_eq!(far[0], DecodedCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
-        assert_eq!(far[1], DecodedCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] });
+        assert_eq!(
+            far[0],
+            DecodedCell {
+                cell_id: 100,
+                pulse: 5,
+                patina: 9,
+                friend_ids: vec![friend_1, friend_2]
+            }
+        );
+        assert_eq!(
+            far[1],
+            DecodedCell {
+                cell_id: 200,
+                pulse: 10,
+                patina: 20,
+                friend_ids: vec![]
+            }
+        );
     }
 
     /// The first (movement) `/map/delta` call: all four sections present, each decoding to the
@@ -855,8 +1033,28 @@ mod tests {
         let id_a = uuid!("00000000-0000-0000-0000-000000000001");
         let id_b = uuid!("00000000-0000-0000-0000-000000000002");
         let mut near = vec![
-            NearPoint { id: id_b, lat: base_lat, lng: base_lng, score: 2, published_at: snapshot_at, is_friend: true, is_own: false, visibility: Visibility::Friends, post_type: PostType::Album },
-            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
+            NearPoint {
+                id: id_b,
+                lat: base_lat,
+                lng: base_lng,
+                score: 2,
+                published_at: snapshot_at,
+                is_friend: true,
+                is_own: false,
+                visibility: Visibility::Friends,
+                post_type: PostType::Album,
+            },
+            NearPoint {
+                id: id_a,
+                lat: base_lat,
+                lng: base_lng,
+                score: 1,
+                published_at: snapshot_at,
+                is_friend: false,
+                is_own: true,
+                visibility: Visibility::Public,
+                post_type: PostType::Camera,
+            },
         ];
 
         let id_removed = uuid!("00000000-0000-0000-0000-000000000099");
@@ -866,12 +1064,30 @@ mod tests {
         let friend_2 = uuid!("00000000-0000-0000-0000-0000000000f2");
         // Out of cell-id order + a zero-friend cell, to verify the cell sort and CSR offsets.
         let far = Some(vec![
-            FarCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] },
-            FarCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] },
+            FarCell {
+                cell_id: 200,
+                pulse: 10,
+                patina: 20,
+                friend_ids: vec![],
+            },
+            FarCell {
+                cell_id: 100,
+                pulse: 5,
+                patina: 9,
+                friend_ids: vec![friend_1, friend_2],
+            },
         ]);
         let removed_cells = Some(vec![300u64, 100, 200]);
 
-        let buf = encode_map_delta(base_lat, base_lng, snapshot_at, &mut near, Some(&mut removed_points), far, removed_cells);
+        let buf = encode_map_delta(
+            base_lat,
+            base_lng,
+            snapshot_at,
+            &mut near,
+            Some(&mut removed_points),
+            far,
+            removed_cells,
+        );
         let decoded = decode_delta(&buf);
 
         assert_eq!(decoded.header.version, 5);
@@ -890,8 +1106,24 @@ mod tests {
         // FAR_CELLS — cell-id sorted (100, 200), CSR offsets recover each friend slice.
         let far = decoded.far.expect("far section present");
         assert_eq!(far.len(), 2);
-        assert_eq!(far[0], DecodedCell { cell_id: 100, pulse: 5, patina: 9, friend_ids: vec![friend_1, friend_2] });
-        assert_eq!(far[1], DecodedCell { cell_id: 200, pulse: 10, patina: 20, friend_ids: vec![] });
+        assert_eq!(
+            far[0],
+            DecodedCell {
+                cell_id: 100,
+                pulse: 5,
+                patina: 9,
+                friend_ids: vec![friend_1, friend_2]
+            }
+        );
+        assert_eq!(
+            far[1],
+            DecodedCell {
+                cell_id: 200,
+                pulse: 10,
+                patina: 20,
+                friend_ids: vec![]
+            }
+        );
 
         // REMOVED_CELLS — sorted ascending.
         assert_eq!(decoded.removed_cells, Some(vec![100, 200, 300]));
@@ -908,9 +1140,17 @@ mod tests {
         let snapshot_at = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
 
         let id_a = uuid!("00000000-0000-0000-0000-000000000001");
-        let mut near = vec![
-            NearPoint { id: id_a, lat: base_lat, lng: base_lng, score: 1, published_at: snapshot_at, is_friend: false, is_own: true, visibility: Visibility::Public, post_type: PostType::Camera },
-        ];
+        let mut near = vec![NearPoint {
+            id: id_a,
+            lat: base_lat,
+            lng: base_lng,
+            score: 1,
+            published_at: snapshot_at,
+            is_friend: false,
+            is_own: true,
+            visibility: Visibility::Public,
+            post_type: PostType::Camera,
+        }];
 
         let buf = encode_map_delta(base_lat, base_lng, snapshot_at, &mut near, None, None, None);
         let decoded = decode_delta(&buf);
@@ -918,9 +1158,15 @@ mod tests {
         assert_eq!(decoded.header.version, 5, "version");
         assert_eq!(decoded.near.len(), 1, "only NEAR_POINTS present");
         assert_eq!(decoded.near[0].id, id_a);
-        assert_eq!(decoded.removed_points, None, "no removal section on a mid-sweep call");
+        assert_eq!(
+            decoded.removed_points, None,
+            "no removal section on a mid-sweep call"
+        );
         assert_eq!(decoded.far, None, "no far section on a mid-sweep call");
-        assert_eq!(decoded.removed_cells, None, "no removed-cells section on a mid-sweep call");
+        assert_eq!(
+            decoded.removed_cells, None,
+            "no removed-cells section on a mid-sweep call"
+        );
     }
 
     /// The load-bearing contract: a *present-but-empty* removal section (an anchor call that found
@@ -937,7 +1183,15 @@ mod tests {
         let mut near: Vec<NearPoint> = vec![];
         let mut empty_removed: Vec<Uuid> = vec![];
 
-        let buf = encode_map_delta(base_lat, base_lng, snapshot_at, &mut near, Some(&mut empty_removed), None, None);
+        let buf = encode_map_delta(
+            base_lat,
+            base_lng,
+            snapshot_at,
+            &mut near,
+            Some(&mut empty_removed),
+            None,
+            None,
+        );
         let decoded = decode_delta(&buf);
 
         assert_eq!(decoded.header.version, 5, "version");
@@ -965,11 +1219,19 @@ mod tests {
         // Deliberately out of id order to verify the sort.
         let mut stats = vec![
             PointStats { id: id_b, score: 7 },
-            PointStats { id: id_a, score: -3 },
+            PointStats {
+                id: id_a,
+                score: -3,
+            },
         ];
 
         let friend = uuid!("00000000-0000-0000-0000-0000000000f1");
-        let far = vec![FarCell { cell_id: 42, pulse: 5, patina: 9, friend_ids: vec![friend] }];
+        let far = vec![FarCell {
+            cell_id: 42,
+            pulse: 5,
+            patina: 9,
+            friend_ids: vec![friend],
+        }];
         let removed_cells = vec![100u64];
 
         let buf = encode_map_stats(&mut stats, far.clone(), removed_cells.clone(), snapshot_at);
@@ -981,14 +1243,25 @@ mod tests {
         assert_eq!(
             decoded.point_stats,
             vec![
-                DecodedPointStat { id: id_a, score: -3 },
+                DecodedPointStat {
+                    id: id_a,
+                    score: -3
+                },
                 DecodedPointStat { id: id_b, score: 7 },
             ],
             "id-sorted"
         );
 
         assert_eq!(decoded.far.len(), 1);
-        assert_eq!(decoded.far[0], DecodedCell { cell_id: 42, pulse: 5, patina: 9, friend_ids: vec![friend] });
+        assert_eq!(
+            decoded.far[0],
+            DecodedCell {
+                cell_id: 42,
+                pulse: 5,
+                patina: 9,
+                friend_ids: vec![friend]
+            }
+        );
 
         assert_eq!(decoded.removed_cells, vec![100u64]);
     }
@@ -1005,7 +1278,11 @@ mod tests {
         let buf = encode_map_stats(&mut stats, vec![], vec![], snapshot_at);
 
         // 9-byte header + 1-byte section_count(0), nothing else.
-        assert_eq!(buf.len(), 10, "empty poll should be header + a zero section count only");
+        assert_eq!(
+            buf.len(),
+            10,
+            "empty poll should be header + a zero section count only"
+        );
 
         let decoded = decode_map_stats(&buf);
         assert_eq!(decoded.header.version, 6);
@@ -1028,27 +1305,67 @@ mod tests {
 
         let held = uuid!("00000000-0000-0000-0000-000000000001");
         let unheld = uuid!("00000000-0000-0000-0000-000000000002");
-        let stale_cell = FarCell { cell_id: 100, pulse: 1, patina: 1, friend_ids: vec![] };
+        let stale_cell = FarCell {
+            cell_id: 100,
+            pulse: 1,
+            patina: 1,
+            friend_ids: vec![],
+        };
         let mut base_near = vec![row(Visibility::Public, PostType::Camera, false, false)];
         base_near[0].id = held;
-        let base_buf = encode_map(base_lat, base_lng, snapshot_at, &mut base_near, Some(vec![stale_cell.clone()]));
+        let base_buf = encode_map(
+            base_lat,
+            base_lng,
+            snapshot_at,
+            &mut base_near,
+            Some(vec![stale_cell.clone()]),
+        );
         let mut client = ClientState::from_map(decode_map(&base_buf));
 
         // A stats poll: `held`'s score moves, `unheld` (never loaded) is a no-op, a new cell is
         // upserted, and the stale cell recomputed empty.
         let mut stats = vec![
-            PointStats { id: held, score: 42 },
-            PointStats { id: unheld, score: 7 },
+            PointStats {
+                id: held,
+                score: 42,
+            },
+            PointStats {
+                id: unheld,
+                score: 7,
+            },
         ];
-        let new_cell = FarCell { cell_id: 200, pulse: 3, patina: 4, friend_ids: vec![] };
-        let stats_buf = encode_map_stats(&mut stats, vec![new_cell.clone()], vec![stale_cell.cell_id], snapshot_at);
+        let new_cell = FarCell {
+            cell_id: 200,
+            pulse: 3,
+            patina: 4,
+            friend_ids: vec![],
+        };
+        let stats_buf = encode_map_stats(
+            &mut stats,
+            vec![new_cell.clone()],
+            vec![stale_cell.cell_id],
+            snapshot_at,
+        );
         let decoded = decode_map_stats(&stats_buf);
         client.apply_stats(&decoded);
 
-        assert_eq!(client.near.get(&held).expect("held point stays held").score, 42, "score patched");
-        assert!(!client.near.contains_key(&unheld), "an id the client never held is not introduced");
-        assert!(client.far.contains_key(&new_cell.cell_id), "new far cell upserted");
-        assert!(!client.far.contains_key(&stale_cell.cell_id), "recomputed-empty cell removed");
+        assert_eq!(
+            client.near.get(&held).expect("held point stays held").score,
+            42,
+            "score patched"
+        );
+        assert!(
+            !client.near.contains_key(&unheld),
+            "an id the client never held is not introduced"
+        );
+        assert!(
+            client.far.contains_key(&new_cell.cell_id),
+            "new far cell upserted"
+        );
+        assert!(
+            !client.far.contains_key(&stale_cell.cell_id),
+            "recomputed-empty cell removed"
+        );
     }
 
     /// Property tests for [`encode_map`]/[`encode_map_delta`] against the structured decoder
@@ -1099,21 +1416,24 @@ mod tests {
                 ],
                 0i64..(10 * 365 * 24 * 3600),
             )
-                .prop_map(move |(theta, d, score, is_friend, is_own, visibility, post_type, secs)| {
-                    let dlat_deg = (d * theta.cos()) / 111_320.0;
-                    let dlng_deg = (d * theta.sin()) / (111_320.0 * base_lat.to_radians().cos());
-                    NearPoint {
-                        id: Uuid::nil(),
-                        lat: base_lat + dlat_deg,
-                        lng: base_lng + dlng_deg,
-                        score,
-                        published_at: snapshot() - chrono::Duration::seconds(secs),
-                        is_friend,
-                        is_own,
-                        visibility,
-                        post_type,
-                    }
-                })
+                .prop_map(
+                    move |(theta, d, score, is_friend, is_own, visibility, post_type, secs)| {
+                        let dlat_deg = (d * theta.cos()) / 111_320.0;
+                        let dlng_deg =
+                            (d * theta.sin()) / (111_320.0 * base_lat.to_radians().cos());
+                        NearPoint {
+                            id: Uuid::nil(),
+                            lat: base_lat + dlat_deg,
+                            lng: base_lng + dlng_deg,
+                            score,
+                            published_at: snapshot() - chrono::Duration::seconds(secs),
+                            is_friend,
+                            is_own,
+                            visibility,
+                            post_type,
+                        }
+                    },
+                )
         }
 
         /// One near-point entity across a base→new transition. `point_a` is its state in the base
@@ -1126,7 +1446,10 @@ mod tests {
             op: Op,
         }
 
-        fn near_point_operation_strategy(base_lat: f64, base_lng: f64) -> impl Strategy<Value = NearPointDelta> {
+        fn near_point_operation_strategy(
+            base_lat: f64,
+            base_lng: f64,
+        ) -> impl Strategy<Value = NearPointDelta> {
             (
                 0.0f64..TAU,
                 0.0f64..READABLE_RADIUS_M,
@@ -1156,26 +1479,47 @@ mod tests {
                     Just(Op::Deleted),
                 ],
             )
-                .prop_map(move |(theta, d, score, is_friend, is_own, visibility_a, visibility_b, post_type, secs, op)| {
-                    let dlat_deg = (d * theta.cos()) / 111_320.0;
-                    let dlng_deg = (d * theta.sin()) / (111_320.0 * base_lat.to_radians().cos());
-                    let point_a = NearPoint {
-                        id: Uuid::nil(),
-                        lat: base_lat + dlat_deg,
-                        lng: base_lng + dlng_deg,
+                .prop_map(
+                    move |(
+                        theta,
+                        d,
                         score,
-                        published_at: snapshot() - chrono::Duration::seconds(secs),
                         is_friend,
                         is_own,
-                        visibility: visibility_a,
+                        visibility_a,
+                        visibility_b,
                         post_type,
-                    };
-                    // `point_b` differs only in visibility — the one attribute editable after publish,
-                    // so it's what a delta upsert revises for a held point. The op, not the fields,
-                    // decides the entity's bucket.
-                    let point_b = NearPoint { visibility: visibility_b, ..point_a.clone() };
-                    NearPointDelta { point_a, point_b, op }
-                })
+                        secs,
+                        op,
+                    )| {
+                        let dlat_deg = (d * theta.cos()) / 111_320.0;
+                        let dlng_deg =
+                            (d * theta.sin()) / (111_320.0 * base_lat.to_radians().cos());
+                        let point_a = NearPoint {
+                            id: Uuid::nil(),
+                            lat: base_lat + dlat_deg,
+                            lng: base_lng + dlng_deg,
+                            score,
+                            published_at: snapshot() - chrono::Duration::seconds(secs),
+                            is_friend,
+                            is_own,
+                            visibility: visibility_a,
+                            post_type,
+                        };
+                        // `point_b` differs only in visibility — the one attribute editable after publish,
+                        // so it's what a delta upsert revises for a held point. The op, not the fields,
+                        // decides the entity's bucket.
+                        let point_b = NearPoint {
+                            visibility: visibility_b,
+                            ..point_a.clone()
+                        };
+                        NearPointDelta {
+                            point_a,
+                            point_b,
+                            op,
+                        }
+                    },
+                )
         }
 
         /// A far cell with random pulse/patina and 0-6 friend ids, `cell_id` left at whatever the
@@ -1185,22 +1529,23 @@ mod tests {
                 any::<u64>(),
                 any::<u8>(),
                 any::<u8>(),
-                proptest::collection::vec(any::<u128>(), 0..=6)
+                proptest::collection::vec(any::<u128>(), 0..=6),
             )
-                .prop_map(
-                |(cell_id, pulse, patina, friend_seeds)| FarCell {
+                .prop_map(|(cell_id, pulse, patina, friend_seeds)| FarCell {
                     cell_id,
                     pulse,
                     patina,
                     friend_ids: friend_seeds.into_iter().map(Uuid::from_u128).collect(),
-                },
-            )
+                })
         }
 
         /// A near-point score update with a random score, `id` left as `Uuid::nil()` — the caller
         /// (a world generator) is responsible for assigning distinct ids.
         fn point_stats_strategy() -> impl Strategy<Value = PointStats> {
-            any::<i32>().prop_map(|score| PointStats { id: Uuid::nil(), score })
+            any::<i32>().prop_map(|score| PointStats {
+                id: Uuid::nil(),
+                score,
+            })
         }
 
         /// One far-cell entity across a base→new transition. `far_cell_a` is its state in the base
@@ -1227,12 +1572,27 @@ mod tests {
                 ],
             )
                 .prop_map(|(pulse, patina_a, patina_b, friend_seeds, op)| {
-                    let friend_ids: Vec<Uuid> = friend_seeds.into_iter().map(Uuid::from_u128).collect();
-                    let far_cell_a = FarCell { cell_id: 0, pulse, patina: patina_a, friend_ids: friend_ids.clone() };
+                    let friend_ids: Vec<Uuid> =
+                        friend_seeds.into_iter().map(Uuid::from_u128).collect();
+                    let far_cell_a = FarCell {
+                        cell_id: 0,
+                        pulse,
+                        patina: patina_a,
+                        friend_ids: friend_ids.clone(),
+                    };
                     // `far_cell_b` differs only in patina — the far value a delta revises when a post
                     // add/delete re-aggregates the cell. The op decides the bucket.
-                    let far_cell_b = FarCell { cell_id: 0, pulse, patina: patina_b, friend_ids };
-                    FarCellDelta { far_cell_a, far_cell_b, op }
+                    let far_cell_b = FarCell {
+                        cell_id: 0,
+                        pulse,
+                        patina: patina_b,
+                        friend_ids,
+                    };
+                    FarCellDelta {
+                        far_cell_a,
+                        far_cell_b,
+                        op,
+                    }
                 })
         }
 
@@ -1260,11 +1620,16 @@ mod tests {
                         for (j, c) in far.iter_mut().enumerate() {
                             c.cell_id = j as u64 + 1;
                         }
-                        World { base_lat, base_lng, near, far }
+                        World {
+                            base_lat,
+                            base_lng,
+                            near,
+                            far,
+                        }
                     })
             })
         }
-    
+
         /// A base→new scenario already resolved into the encoder-ready lists: the base and new
         /// snapshots plus the delta's upsert/removal sections. Everything is encoded at one
         /// position — the merge is what's under test, not movement geometry (that's the server's
@@ -1282,80 +1647,120 @@ mod tests {
             upsert_far: Vec<FarCell>,
             removed_cells: Vec<u64>,
         }
-        
-        fn world_delta_strategy() -> impl Strategy<Value = WorldDelta> {
-            (-80.0f64..80.0, -180.0f64..180.0)
-                .prop_flat_map(|(base_lat, base_lng)| {
-                    (
-                        proptest::collection::vec(near_point_operation_strategy(base_lat, base_lng), 0..24),
-                        proptest::collection::vec(far_cell_operation_strategy(), 0..24),
-                    )
-                        .prop_map(move |(mut near_points, mut far_cells)| {
-                            // Give each entity one distinct id, shared by both its versions, so the
-                            // base/new/upsert/removed lists all refer to the same near point / cell.
-                            for (i, np) in near_points.iter_mut().enumerate() {
-                                let id = Uuid::from_u128(i as u128 + 1);
-                                np.point_a.id = id;
-                                np.point_b.id = id;
-                            }
-                            for (j, fc) in far_cells.iter_mut().enumerate() {
-                                let cell_id = j as u64 + 1;
-                                fc.far_cell_a.cell_id = cell_id;
-                                fc.far_cell_b.cell_id = cell_id;
-                            }
 
-                            // The op routes each entity into the four lists — it never edits fields.
-                            // Each list is a filter over the same entities, so borrow (`iter`) rather
-                            // than consume the source once per list.
-                            let base_near = near_points.iter().filter_map(|p| match p.op {
+        fn world_delta_strategy() -> impl Strategy<Value = WorldDelta> {
+            (-80.0f64..80.0, -180.0f64..180.0).prop_flat_map(|(base_lat, base_lng)| {
+                (
+                    proptest::collection::vec(
+                        near_point_operation_strategy(base_lat, base_lng),
+                        0..24,
+                    ),
+                    proptest::collection::vec(far_cell_operation_strategy(), 0..24),
+                )
+                    .prop_map(move |(mut near_points, mut far_cells)| {
+                        // Give each entity one distinct id, shared by both its versions, so the
+                        // base/new/upsert/removed lists all refer to the same near point / cell.
+                        for (i, np) in near_points.iter_mut().enumerate() {
+                            let id = Uuid::from_u128(i as u128 + 1);
+                            np.point_a.id = id;
+                            np.point_b.id = id;
+                        }
+                        for (j, fc) in far_cells.iter_mut().enumerate() {
+                            let cell_id = j as u64 + 1;
+                            fc.far_cell_a.cell_id = cell_id;
+                            fc.far_cell_b.cell_id = cell_id;
+                        }
+
+                        // The op routes each entity into the four lists — it never edits fields.
+                        // Each list is a filter over the same entities, so borrow (`iter`) rather
+                        // than consume the source once per list.
+                        let base_near = near_points
+                            .iter()
+                            .filter_map(|p| match p.op {
                                 Op::Unchanged | Op::Edited | Op::Deleted => Some(p.point_a.clone()),
                                 Op::Added => None,
-                            }).collect();
-                            let new_near = near_points.iter().filter_map(|p| match p.op {
+                            })
+                            .collect();
+                        let new_near = near_points
+                            .iter()
+                            .filter_map(|p| match p.op {
                                 Op::Unchanged => Some(p.point_a.clone()),
                                 Op::Edited | Op::Added => Some(p.point_b.clone()),
                                 Op::Deleted => None,
-                            }).collect();
-                            let upsert_near = near_points.iter().filter_map(|p| match p.op {
+                            })
+                            .collect();
+                        let upsert_near = near_points
+                            .iter()
+                            .filter_map(|p| match p.op {
                                 Op::Edited | Op::Added => Some(p.point_b.clone()),
                                 Op::Unchanged | Op::Deleted => None,
-                            }).collect();
-                            let removed_ids = near_points.iter().filter_map(|p| match p.op {
+                            })
+                            .collect();
+                        let removed_ids = near_points
+                            .iter()
+                            .filter_map(|p| match p.op {
                                 Op::Deleted => Some(p.point_a.id),
                                 _ => None,
-                            }).collect();
+                            })
+                            .collect();
 
-                            let base_far = far_cells.iter().filter_map(|c| match c.op {
-                                Op::Unchanged | Op::Edited | Op::Deleted => Some(c.far_cell_a.clone()),
+                        let base_far = far_cells
+                            .iter()
+                            .filter_map(|c| match c.op {
+                                Op::Unchanged | Op::Edited | Op::Deleted => {
+                                    Some(c.far_cell_a.clone())
+                                }
                                 Op::Added => None,
-                            }).collect();
-                            let new_far = far_cells.iter().filter_map(|c| match c.op {
+                            })
+                            .collect();
+                        let new_far = far_cells
+                            .iter()
+                            .filter_map(|c| match c.op {
                                 Op::Unchanged => Some(c.far_cell_a.clone()),
                                 Op::Edited | Op::Added => Some(c.far_cell_b.clone()),
                                 Op::Deleted => None,
-                            }).collect();
-                            let upsert_far = far_cells.iter().filter_map(|c| match c.op {
+                            })
+                            .collect();
+                        let upsert_far = far_cells
+                            .iter()
+                            .filter_map(|c| match c.op {
                                 Op::Edited | Op::Added => Some(c.far_cell_b.clone()),
                                 Op::Unchanged | Op::Deleted => None,
-                            }).collect();
-                            let removed_cells = far_cells.iter().filter_map(|c| match c.op {
+                            })
+                            .collect();
+                        let removed_cells = far_cells
+                            .iter()
+                            .filter_map(|c| match c.op {
                                 Op::Deleted => Some(c.far_cell_a.cell_id),
                                 _ => None,
-                            }).collect();
+                            })
+                            .collect();
 
-                            WorldDelta {
-                                base_lat, base_lng,
-                                base_near, new_near, upsert_near, removed_ids,
-                                base_far, new_far, upsert_far, removed_cells,
-                            }
-                        })
-                })
+                        WorldDelta {
+                            base_lat,
+                            base_lng,
+                            base_near,
+                            new_near,
+                            upsert_near,
+                            removed_ids,
+                            base_far,
+                            new_far,
+                            upsert_far,
+                            removed_cells,
+                        }
+                    })
+            })
         }
 
         /// True iff `decoded` is what encoding `expected` and round-tripping through the wire
         /// should produce: every field exact except lat/lng, which are allowed up to
         /// `tol_quanta` quanta of projection error per axis (see `codec::geo`'s quantisation).
-        fn points_match(decoded: &DecodedPoint, expected: &NearPoint, header: &DecodedHeader, tol_quanta: f64) -> bool {
+        fn points_match(
+            decoded: &DecodedPoint,
+            expected: &NearPoint,
+            header: &DecodedHeader,
+            tol_quanta: f64,
+        ) -> bool {
             let lat_tol = tol_quanta / header.lat_scale + 1e-9;
             let lng_tol = tol_quanta / header.lng_scale + 1e-9;
             decoded.id == expected.id
@@ -1372,7 +1777,10 @@ mod tests {
         /// True iff `decoded` carries the same cell as `expected` — `friend_ids` compared as a
         /// multiset (friends within a cell are unique, but wire order isn't guaranteed).
         fn cells_match(decoded: &DecodedCell, expected: &FarCell) -> bool {
-            if decoded.cell_id != expected.cell_id || decoded.pulse != expected.pulse || decoded.patina != expected.patina {
+            if decoded.cell_id != expected.cell_id
+                || decoded.pulse != expected.pulse
+                || decoded.patina != expected.patina
+            {
                 return false;
             }
             let mut a = decoded.friend_ids.clone();

@@ -10,7 +10,11 @@ pub mod social;
 pub mod state;
 pub mod users;
 
-use axum::{http::{header, Method}, routing::get, Json, Router};
+use axum::{
+    Json, Router,
+    http::{Method, header},
+    routing::get,
+};
 use state::AppState;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
@@ -20,7 +24,13 @@ use utoipa_scalar::{Scalar, Servable};
 pub fn build_app(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS, Method::PATCH])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::PATCH,
+        ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
     let (router, api) = OpenApiRouter::new()

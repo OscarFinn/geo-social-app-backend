@@ -2,12 +2,15 @@
 //! pattern (tab-separated, `\N` for null, one flush per chunk) so this bench inserts at the same
 //! bulk-load speed instead of one `INSERT` per row.
 
-use std::fmt::Write as FmtWrite;
 use chrono::{DateTime, Utc};
+use std::fmt::Write as FmtWrite;
 
 pub fn col_str(buf: &mut String, val: &str) {
     // Escape backslash and tab in COPY text format so we never corrupt a row.
-    let escaped = val.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+    let escaped = val
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n");
     buf.push_str(&escaped);
     buf.push('\t');
 }

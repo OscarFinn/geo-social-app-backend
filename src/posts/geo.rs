@@ -1,9 +1,14 @@
-use h3o::{CellIndex, LatLng, Resolution};
 use crate::error::AppError;
+use h3o::{CellIndex, LatLng, Resolution};
 
-pub(crate) fn lat_lng_to_cells(lat: f64, lng: f64, resolution: Resolution, radius_m: f64) -> Result<Vec<String>, AppError> {
-    let ll = LatLng::new(lat, lng)
-        .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
+pub(crate) fn lat_lng_to_cells(
+    lat: f64,
+    lng: f64,
+    resolution: Resolution,
+    radius_m: f64,
+) -> Result<Vec<String>, AppError> {
+    let ll =
+        LatLng::new(lat, lng).map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
     let center = ll.to_cell(resolution);
     let cell_size_m = center.area_m2().sqrt();
     let k = (radius_m / cell_size_m).ceil() as u32;
@@ -15,8 +20,8 @@ pub(crate) fn lat_lng_to_cells(lat: f64, lng: f64, resolution: Resolution, radiu
 }
 
 pub fn h3_cells(lat: f64, lng: f64) -> Result<String, AppError> {
-    let ll = LatLng::new(lat, lng)
-        .map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
+    let ll =
+        LatLng::new(lat, lng).map_err(|_| AppError::BadRequest("invalid coordinates".into()))?;
     Ok(ll.to_cell(Resolution::Nine).to_string())
 }
 
@@ -61,14 +66,20 @@ mod tests {
 
     #[test]
     fn h3_cells_rejects_non_finite_coordinates() {
-        assert!(matches!(h3_cells(f64::NAN, 0.0), Err(AppError::BadRequest(_))));
+        assert!(matches!(
+            h3_cells(f64::NAN, 0.0),
+            Err(AppError::BadRequest(_))
+        ));
     }
 
     // ── lat_lng_to_cells ──────────────────────────────────────────────────────
 
     #[test]
     fn lat_lng_to_cells_includes_centre() {
-        let centre = LatLng::new(LAT, LNG).unwrap().to_cell(Resolution::Nine).to_string();
+        let centre = LatLng::new(LAT, LNG)
+            .unwrap()
+            .to_cell(Resolution::Nine)
+            .to_string();
         let cells = lat_lng_to_cells(LAT, LNG, Resolution::Nine, 500.0).unwrap();
         assert!(cells.contains(&centre));
     }

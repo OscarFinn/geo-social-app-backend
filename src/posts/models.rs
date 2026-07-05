@@ -1,11 +1,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
-fn default_limit() -> u32 { 50 }
-fn default_offset() -> u32 { 0 }
-
+fn default_limit() -> u32 {
+    50
+}
+fn default_offset() -> u32 {
+    0
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "post_type", rename_all = "snake_case")]
@@ -25,7 +28,9 @@ pub enum Visibility {
     Private,
 }
 
-fn default_public() -> Visibility { Visibility::Public }
+fn default_public() -> Visibility {
+    Visibility::Public
+}
 
 /// Full post — returned by /posts/{id}, /me/posts, /posts/by-ids.
 #[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
@@ -72,7 +77,9 @@ pub struct DeletedPostSummary {
 
 // ── Request bodies ────────────────────────────────────────────────────────────
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Deserialize, ToSchema)]
 pub struct CreatePostRequest {

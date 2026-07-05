@@ -16,7 +16,9 @@ impl ColumnWriter {
 
     /// Reserve `capacity` bytes up front to avoid repeated reallocation.
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { buf: Vec::with_capacity(capacity) }
+        Self {
+            buf: Vec::with_capacity(capacity),
+        }
     }
 
     pub fn write_u8(&mut self, v: u8) {

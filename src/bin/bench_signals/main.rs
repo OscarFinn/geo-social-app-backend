@@ -53,7 +53,10 @@ fn parse_mode() -> Mode {
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
-    let pool = PgPoolOptions::new().max_connections(4).connect(&url).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&url)
+        .await?;
 
     let mode = parse_mode();
 

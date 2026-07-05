@@ -1,27 +1,28 @@
-use sqlx::{PgPool, QueryBuilder, Row};
-use uuid::Uuid;
-use h3o::Resolution;
-use crate::auth::middleware::Caller;
-use crate::error::AppError;
-use super::{
-    push_annulus,
-    push_is_friend_col_arr, push_is_own_col, push_own_or_in_range,
-    push_post_select, push_readable_predicate_arr, push_st_dwithin,
-    push_user_vote_col, push_visibility_filter,
-    MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS,
-};
-use std::collections::HashMap;
 use super::super::far_signals::{self, AuthorMarks, PatinaInputs, PulseInputs};
 use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
+use super::super::models::{DeletedPostSummary, PointStats, Post, PostImage, PostStats};
 use super::super::points_codec::{FarCell, NearPoint};
-use super::super::models::{
-    DeletedPostSummary, PointStats, Post, PostImage,
-    PostStats,
+use super::{
+    MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS, push_annulus, push_is_friend_col_arr,
+    push_is_own_col, push_own_or_in_range, push_post_select, push_readable_predicate_arr,
+    push_st_dwithin, push_user_vote_col, push_visibility_filter,
 };
+use crate::auth::middleware::Caller;
+use crate::error::AppError;
+use h3o::Resolution;
+use sqlx::{PgPool, QueryBuilder, Row};
+use std::collections::HashMap;
+use uuid::Uuid;
 
 // ── Single post ───────────────────────────────────────────────────────────────
 
-pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller: Caller, lat: f64, lng: f64) -> Result<Post, AppError> {
+pub async fn get_post_by_id(
+    pool: &PgPool,
+    post_id: Uuid,
+    caller: Caller,
+    lat: f64,
+    lng: f64,
+) -> Result<Post, AppError> {
     let mut qb = QueryBuilder::new("");
     push_post_select(&mut qb, caller);
     qb.push(" WHERE p.id = ");
@@ -29,10 +30,13 @@ pub async fn get_post_by_id(pool: &PgPool, post_id: Uuid, caller: Caller, lat: f
     push_visibility_filter(&mut qb, caller);
     push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
 
-    qb.build_query_as().fetch_one(pool).await.map_err(|e| match e {
-        sqlx::Error::RowNotFound => AppError::NotFound,
-        e => AppError::Internal(e.into()),
-    })
+    qb.build_query_as()
+        .fetch_one(pool)
+        .await
+        .map_err(|e| match e {
+            sqlx::Error::RowNotFound => AppError::NotFound,
+            e => AppError::Internal(e.into()),
+        })
 }
 
 // ── Batch fetch by id ─────────────────────────────────────────────────────────
@@ -95,7 +99,7 @@ pub async fn get_post_stats(
     qb.push(
         ", (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count
          FROM posts p
-         WHERE p.id = ANY("
+         WHERE p.id = ANY(",
     );
     qb.push_bind(post_ids);
     qb.push(")");
@@ -198,12 +202,12 @@ fn push_within_near(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64) {
 /// [`get_map_near`].
 pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
     match caller {
-        Caller::User(id) => Ok(
-            sqlx::query_scalar("SELECT friend_id FROM friendships WHERE user_id = $1")
-                .bind(id)
-                .fetch_all(pool)
-                .await?,
-        ),
+        Caller::User(id) => Ok(sqlx::query_scalar(
+            "SELECT friend_id FROM friendships WHERE user_id = $1",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?),
         Caller::Guest => Ok(Vec::new()),
     }
 }
@@ -261,7 +265,14 @@ pub async fn get_map_near_delta(
     since: chrono::DateTime<chrono::Utc>,
     caller: Caller,
     friends: &[Uuid],
-) -> Result<(Vec<NearPoint>, Option<Vec<Uuid>>, chrono::DateTime<chrono::Utc>), AppError> {
+) -> Result<
+    (
+        Vec<NearPoint>,
+        Option<Vec<Uuid>>,
+        chrono::DateTime<chrono::Utc>,
+    ),
+    AppError,
+> {
     let outer = outer.min(READABLE_RADIUS_M);
     let inner = inner.max(0.0);
     let snapshot_at: chrono::DateTime<chrono::Utc> =
@@ -276,7 +287,10 @@ pub async fn get_map_near_delta(
     push_annulus(&mut spatial_qb, lat, lng, inner, outer);
     spatial_qb.push(" AND NOT");
     push_within_near(&mut spatial_qb, prev_lat, prev_lng);
-    let mut upserts: Vec<NearPoint> = spatial_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
+    let mut upserts: Vec<NearPoint> = spatial_qb
+        .build_query_as::<NearPoint>()
+        .fetch_all(pool)
+        .await?;
 
     if is_anchor {
         // Content upserts: full new disc, readable posts whose access_at moved since `since`.
@@ -285,7 +299,10 @@ pub async fn get_map_near_delta(
         push_readable_predicate_arr(&mut temporal_qb, caller, friends);
         push_st_dwithin(&mut temporal_qb, lat, lng, READABLE_RADIUS_M);
         temporal_qb.push(" AND p.access_at > ").push_bind(since);
-        let temporal: Vec<NearPoint> = temporal_qb.build_query_as::<NearPoint>().fetch_all(pool).await?;
+        let temporal: Vec<NearPoint> = temporal_qb
+            .build_query_as::<NearPoint>()
+            .fetch_all(pool)
+            .await?;
         upserts.extend(temporal);
         upserts.sort_unstable_by_key(|r| r.id);
         upserts.dedup_by_key(|r| r.id);
@@ -302,7 +319,13 @@ pub async fn get_map_near_delta(
             push_within_near(&mut mv_qb, prev_lat, prev_lng);
             mv_qb.push(" AND NOT");
             push_within_near(&mut mv_qb, lat, lng);
-            let mv: Vec<Uuid> = mv_qb.build().fetch_all(pool).await?.iter().map(|r| r.get("id")).collect();
+            let mv: Vec<Uuid> = mv_qb
+                .build()
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|r| r.get("id"))
+                .collect();
             ids.extend(mv);
         }
 
@@ -315,7 +338,13 @@ pub async fn get_map_near_delta(
             push_readable_predicate_arr(&mut tomb_qb, caller, friends);
             push_st_dwithin(&mut tomb_qb, lat, lng, READABLE_RADIUS_M);
             tomb_qb.push(")");
-            let tomb: Vec<Uuid> = tomb_qb.build().fetch_all(pool).await?.iter().map(|r| r.get("id")).collect();
+            let tomb: Vec<Uuid> = tomb_qb
+                .build()
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|r| r.get("id"))
+                .collect();
             ids.extend(tomb);
         }
 
@@ -397,28 +426,31 @@ pub async fn get_map_far(
              FROM posts WHERE h3_r9 = ANY(",
     );
     stats_qb.push_bind(cells);
-    stats_qb.push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
+    stats_qb
+        .push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
     stats_qb.push(
         " GROUP BY h3_r9, date_trunc('month', published_at)
          ) months
          GROUP BY h3_r9",
     );
-    let cell_stats: Vec<(String, i64, i64, i64, i64, f64)> = stats_qb.build_query_as().fetch_all(pool).await?;
+    let cell_stats: Vec<(String, i64, i64, i64, i64, f64)> =
+        stats_qb.build_query_as().fetch_all(pool).await?;
 
     let mut marks_qb = QueryBuilder::new(
         "SELECT h3_r9, user_id, COUNT(*) AS posts, SUM(upvotes) AS upvotes
          FROM posts WHERE h3_r9 = ANY(",
     );
     marks_qb.push_bind(cells);
-    marks_qb.push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
+    marks_qb
+        .push(") AND visibility = 'public' AND deleted_at IS NULL AND published_at IS NOT NULL");
     marks_qb.push(" GROUP BY h3_r9, user_id");
-    let author_marks: Vec<(String, Uuid, i64, i64)> = marks_qb.build_query_as().fetch_all(pool).await?;
+    let author_marks: Vec<(String, Uuid, i64, i64)> =
+        marks_qb.build_query_as().fetch_all(pool).await?;
 
     // Friend posts by cell, from the prefetched id list. An empty `friends` slice yields
     // `= ANY('{}')`, which matches no rows — the correct empty overlay for a guest.
-    let mut fr_qb = QueryBuilder::new(
-        "SELECT p.h3_r9, p.user_id FROM posts p WHERE p.user_id = ANY(",
-    );
+    let mut fr_qb =
+        QueryBuilder::new("SELECT p.h3_r9, p.user_id FROM posts p WHERE p.user_id = ANY(");
     fr_qb.push_bind(friends);
     fr_qb.push(") AND p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility IN ('public', 'friends')");
     let friend_posts: Vec<(String, Uuid)> = fr_qb.build_query_as().fetch_all(pool).await?;
@@ -427,7 +459,10 @@ pub async fn get_map_far(
     // to hand to `PatinaInputs` below.
     let mut marks_by_cell: HashMap<String, Vec<AuthorMarks>> = HashMap::new();
     for (cell, _user_id, posts, upvotes) in author_marks {
-        marks_by_cell.entry(cell).or_default().push(AuthorMarks { posts, upvotes });
+        marks_by_cell
+            .entry(cell)
+            .or_default()
+            .push(AuthorMarks { posts, upvotes });
     }
 
     // Merge on the union of cells: a cell shows if it has public activity or a friend post.
@@ -442,7 +477,10 @@ pub async fn get_map_far(
             total,
             weeks_since_first,
         };
-        let patina_inputs = PatinaInputs { authors, active_months };
+        let patina_inputs = PatinaInputs {
+            authors,
+            active_months,
+        };
         let entry = by_cell.entry(cell).or_default();
         entry.pulse = far_signals::pulse(&pulse_inputs);
         entry.patina = far_signals::patina(&patina_inputs);
@@ -482,17 +520,34 @@ pub async fn get_map_far_delta(
     let new_set: std::collections::HashSet<&str> = new_cells.iter().map(String::as_str).collect();
     let prev_set: std::collections::HashSet<&str> = prev_cells.iter().map(String::as_str).collect();
 
-    let entered: Vec<String> = new_cells.iter().filter(|c| !prev_set.contains(c.as_str())).cloned().collect();
-    let exited: Vec<String> = prev_cells.iter().filter(|c| !new_set.contains(c.as_str())).cloned().collect();
-    let overlap: Vec<String> = new_cells.iter().filter(|c| prev_set.contains(c.as_str())).cloned().collect();
+    let entered: Vec<String> = new_cells
+        .iter()
+        .filter(|c| !prev_set.contains(c.as_str()))
+        .cloned()
+        .collect();
+    let exited: Vec<String> = prev_cells
+        .iter()
+        .filter(|c| !new_set.contains(c.as_str()))
+        .cloned()
+        .collect();
+    let overlap: Vec<String> = new_cells
+        .iter()
+        .filter(|c| prev_set.contains(c.as_str()))
+        .cloned()
+        .collect();
 
     // Overlap cells with any post touched since `since` — a cell that appeared or emptied.
     let mut det_qb = QueryBuilder::new("SELECT DISTINCT p.h3_r9 FROM posts p WHERE p.h3_r9 = ANY(");
     det_qb.push_bind(overlap.as_slice());
     det_qb.push(") AND p.access_at > ");
     det_qb.push_bind(since);
-    let changed_overlap: Vec<String> = det_qb.build().fetch_all(pool).await?
-        .iter().map(|r| r.get("h3_r9")).collect();
+    let changed_overlap: Vec<String> = det_qb
+        .build()
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|r| r.get("h3_r9"))
+        .collect();
 
     // Aggregate the cells that might now need loading: moved-in plus content-changed overlap.
     let mut candidates: Vec<String> = entered;
@@ -514,7 +569,12 @@ pub async fn get_map_far_delta(
     let far_cells: Vec<FarCell> = by_cell
         .into_iter()
         .map(|(cell, agg)| {
-            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
+            Ok(FarCell {
+                cell_id: cell_id_to_u64(&cell)?,
+                pulse: agg.pulse,
+                patina: agg.patina,
+                friend_ids: agg.friend_ids,
+            })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
@@ -549,18 +609,28 @@ pub async fn get_map_stats(
     since: chrono::DateTime<chrono::Utc>,
     caller: Caller,
     friends: &[Uuid],
-) -> Result<(Vec<PointStats>, Vec<FarCell>, Vec<u64>, chrono::DateTime<chrono::Utc>), AppError> {
+) -> Result<
+    (
+        Vec<PointStats>,
+        Vec<FarCell>,
+        Vec<u64>,
+        chrono::DateTime<chrono::Utc>,
+    ),
+    AppError,
+> {
     let snapshot_at: chrono::DateTime<chrono::Utc> =
         sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
 
     // Near: score changes for in-range readable posts since `since`.
-    let mut near_qb = QueryBuilder::new(
-        "SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE ",
-    );
+    let mut near_qb =
+        QueryBuilder::new("SELECT p.id, p.upvotes - p.downvotes AS score FROM posts p WHERE ");
     push_readable_predicate_arr(&mut near_qb, caller, friends);
     push_st_dwithin(&mut near_qb, lat, lng, READABLE_RADIUS_M);
     near_qb.push(" AND p.engagement_at > ").push_bind(since);
-    let near = near_qb.build_query_as::<PointStats>().fetch_all(pool).await?;
+    let near = near_qb
+        .build_query_as::<PointStats>()
+        .fetch_all(pool)
+        .await?;
 
     // Far candidacy: viewport cells with an engagement/access event since `since`, or a post
     // young enough to still be inside pulse's drifting 7-day window.
@@ -589,14 +659,22 @@ pub async fn get_map_stats(
     let far_cells: Vec<FarCell> = by_cell
         .into_iter()
         .map(|(cell, agg)| {
-            Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
+            Ok(FarCell {
+                cell_id: cell_id_to_u64(&cell)?,
+                pulse: agg.pulse,
+                patina: agg.patina,
+                friend_ids: agg.friend_ids,
+            })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
 
     Ok((near, far_cells, removed, snapshot_at))
 }
 
-pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeletedPostSummary>, AppError> {
+pub async fn get_my_deleted_posts(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<DeletedPostSummary>, AppError> {
     sqlx::query_as::<_, DeletedPostSummary>(
         "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
                 p.pinned_at, p.deleted_at
@@ -606,7 +684,8 @@ pub async fn get_my_deleted_posts(pool: &PgPool, user_id: Uuid) -> Result<Vec<De
            AND p.deleted_at > now() - make_interval(days => $2)
          ORDER BY p.deleted_at DESC",
     )
-    .bind(user_id).bind(SOFT_DELETE_DAYS)
+    .bind(user_id)
+    .bind(SOFT_DELETE_DAYS)
     .fetch_all(pool)
     .await
     .map_err(Into::into)

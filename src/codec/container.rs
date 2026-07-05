@@ -82,7 +82,10 @@ mod tests {
         let body0 = r.position();
         assert_eq!([r.read_u8(), r.read_u8(), r.read_u8()], [10, 20, 30]);
         assert_eq!(r.position() - body0, t0_len as usize);
-        assert_eq!([r.read_u8(), r.read_u8(), r.read_u8(), r.read_u8()], [40, 50, 60, 70]);
+        assert_eq!(
+            [r.read_u8(), r.read_u8(), r.read_u8(), r.read_u8()],
+            [40, 50, 60, 70]
+        );
         assert_eq!(r.position(), buf.len(), "no trailing bytes");
     }
 }
@@ -102,7 +105,11 @@ mod props {
     }
 
     fn input_section_strategy() -> impl Strategy<Value = InputSection> {
-        (any::<u8>(), any::<u32>(), proptest::collection::vec(any::<u8>(), 0..=64))
+        (
+            any::<u8>(),
+            any::<u32>(),
+            proptest::collection::vec(any::<u8>(), 0..=64),
+        )
             .prop_map(|(tag, count, body)| InputSection { tag, count, body })
     }
 

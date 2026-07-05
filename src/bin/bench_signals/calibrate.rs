@@ -6,7 +6,9 @@ use sqlx::PgPool;
 
 use backend::posts::far_signals::{self, PatinaInputs, PulseInputs};
 
-use super::report::{print_byte_histogram, print_percentiles, print_top_patina_cells, TopPatinaCell};
+use super::report::{
+    TopPatinaCell, print_byte_histogram, print_percentiles, print_top_patina_cells,
+};
 use super::scan::{scan_author_marks, scan_cell_stats};
 
 /// One cell's full computed state — kept around (rather than discarded after the raw/byte scan)
@@ -45,7 +47,10 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<()> {
             total: s.total,
             weeks_since_first: s.weeks_since_first,
         };
-        let patina_inputs = PatinaInputs { authors, active_months: s.active_months };
+        let patina_inputs = PatinaInputs {
+            authors,
+            active_months: s.active_months,
+        };
         let pulse_raw = far_signals::pulse_raw(&pulse_inputs);
         let pulse_byte = far_signals::pulse(&pulse_inputs);
         let patina_raw = far_signals::patina_raw(&patina_inputs);
@@ -65,9 +70,18 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<()> {
     println!("cell count: {}", cells.len());
 
     print_percentiles("pulse_raw", &sorted_f64(cells.iter().map(|c| c.pulse_raw)));
-    print_percentiles("patina_raw", &sorted_f64(cells.iter().map(|c| c.patina_raw)));
-    print_percentiles("PULSE byte", &sorted_f64(cells.iter().map(|c| c.pulse_byte as f64)));
-    print_percentiles("PATINA byte", &sorted_f64(cells.iter().map(|c| c.patina_byte as f64)));
+    print_percentiles(
+        "patina_raw",
+        &sorted_f64(cells.iter().map(|c| c.patina_raw)),
+    );
+    print_percentiles(
+        "PULSE byte",
+        &sorted_f64(cells.iter().map(|c| c.pulse_byte as f64)),
+    );
+    print_percentiles(
+        "PATINA byte",
+        &sorted_f64(cells.iter().map(|c| c.patina_byte as f64)),
+    );
 
     let pulse_bytes: Vec<u8> = cells.iter().map(|c| c.pulse_byte).collect();
     let patina_bytes: Vec<u8> = cells.iter().map(|c| c.patina_byte).collect();
@@ -105,7 +119,10 @@ fn print_w_up_sweep(cells: &[CellCalc]) {
     println!("\n  W_UP sweep (PATINA byte percentiles under the shipped quantiser):");
     for w_up in [0.0, 0.005, 0.01, 0.05] {
         let bytes = sorted_f64(cells.iter().map(|c| {
-            far_signals::quantise_log_linear_u8(far_signals::patina_raw_weighted(&c.patina_inputs, w_up)) as f64
+            far_signals::quantise_log_linear_u8(far_signals::patina_raw_weighted(
+                &c.patina_inputs,
+                w_up,
+            )) as f64
         }));
         print_percentiles(&format!("w_up={w_up}"), &bytes);
     }

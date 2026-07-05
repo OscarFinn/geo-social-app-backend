@@ -21,10 +21,17 @@ pub async fn run(pool: &PgPool, scenarios: &[Scenario]) -> anyhow::Result<()> {
     let mut results = Vec::with_capacity(scenarios.len());
     for scenario in scenarios {
         let authors = marks.get(&scenario.cell).cloned().unwrap_or_default();
-        let (total, last_24h, last_7d, active_months, weeks_since_first) = match stats.get(&scenario.cell) {
-            Some(s) => (s.total, s.last_24h, s.last_7d, s.active_months, s.weeks_since_first),
-            None => (0, 0, 0, 0, 0.0),
-        };
+        let (total, last_24h, last_7d, active_months, weeks_since_first) =
+            match stats.get(&scenario.cell) {
+                Some(s) => (
+                    s.total,
+                    s.last_24h,
+                    s.last_7d,
+                    s.active_months,
+                    s.weeks_since_first,
+                ),
+                None => (0, 0, 0, 0, 0.0),
+            };
 
         let pulse_inputs = PulseInputs {
             velocity: last_24h,
@@ -34,7 +41,10 @@ pub async fn run(pool: &PgPool, scenarios: &[Scenario]) -> anyhow::Result<()> {
             weeks_since_first,
         };
         let upvotes: i64 = authors.iter().map(|m| m.upvotes).sum();
-        let patina_inputs = PatinaInputs { authors, active_months };
+        let patina_inputs = PatinaInputs {
+            authors,
+            active_months,
+        };
 
         results.push(ScenarioResult {
             name: scenario.name,
@@ -64,7 +74,11 @@ pub async fn run(pool: &PgPool, scenarios: &[Scenario]) -> anyhow::Result<()> {
 /// Calls the real `get_map_far` over the scenario cells and verifies its pulse/patina bytes match
 /// what this bench computed above, byte for byte — that's the "the real chain, not just the
 /// formulas" guarantee this bench exists to make.
-async fn cross_check(pool: &PgPool, scenarios: &[Scenario], results: &[ScenarioResult]) -> anyhow::Result<()> {
+async fn cross_check(
+    pool: &PgPool,
+    scenarios: &[Scenario],
+    results: &[ScenarioResult],
+) -> anyhow::Result<()> {
     let cells: Vec<String> = scenarios.iter().map(|s| s.cell.clone()).collect();
     let by_cell = get_map_far(pool, &cells, &[]).await?;
 
@@ -80,16 +94,24 @@ async fn cross_check(pool: &PgPool, scenarios: &[Scenario], results: &[ScenarioR
                 mismatches += 1;
             }
             None => {
-                println!("✗ MISMATCH {}: get_map_far returned no row for cell {}", scenario.name, scenario.cell);
+                println!(
+                    "✗ MISMATCH {}: get_map_far returned no row for cell {}",
+                    scenario.name, scenario.cell
+                );
                 mismatches += 1;
             }
         }
     }
 
     if mismatches == 0 {
-        println!("\n✓ cross-check: get_map_far agrees with the read-back computation for all {} scenarios", scenarios.len());
+        println!(
+            "\n✓ cross-check: get_map_far agrees with the read-back computation for all {} scenarios",
+            scenarios.len()
+        );
     } else {
-        println!("\n✗ cross-check: {mismatches} scenario(s) disagreed with get_map_far — see MISMATCH lines above");
+        println!(
+            "\n✗ cross-check: {mismatches} scenario(s) disagreed with get_map_far — see MISMATCH lines above"
+        );
     }
     Ok(())
 }

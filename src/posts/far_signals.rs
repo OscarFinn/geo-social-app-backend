@@ -55,7 +55,9 @@ pub fn pulse_raw(i: &PulseInputs) -> f64 {
 /// Compresses a non-negative raw pulse onto a `u8` via `log2(1 + raw)`, so the byte's resolution
 /// is finest at low activity and coarsens as a cell gets louder. Saturates at 255.
 pub fn quantise_log_u8(raw: f64) -> u8 {
-    (PULSE_QUANTISE_K * (1.0 + raw.max(0.0)).log2()).round().min(255.0) as u8
+    (PULSE_QUANTISE_K * (1.0 + raw.max(0.0)).log2())
+        .round()
+        .min(255.0) as u8
 }
 
 /// A cell's wire-ready pulse byte: [`pulse_raw`] quantised by [`quantise_log_u8`].
@@ -110,7 +112,11 @@ pub fn build_up(i: &PatinaInputs) -> f64 {
 /// can see how much of a cell's patina is attributable to votes at other candidate weights.
 /// [`patina_raw`] delegates here with [`W_UP`].
 pub fn patina_raw_weighted(i: &PatinaInputs, w_up: f64) -> f64 {
-    let build_up: f64 = i.authors.iter().map(|m| author_term_weighted(m, w_up)).sum();
+    let build_up: f64 = i
+        .authors
+        .iter()
+        .map(|m| author_term_weighted(m, w_up))
+        .sum();
     build_up * (1.0 + i.active_months.max(0) as f64).log2()
 }
 
@@ -125,7 +131,9 @@ pub fn patina_raw(i: &PatinaInputs) -> f64 {
 /// bench can try alternate curves against the real bench dataset before committing a new constant.
 /// [`quantise_log_linear_u8`] delegates here with [`PATINA_SLOPE`]/[`PATINA_OFFSET`].
 pub fn quantise_log_linear_u8_with(raw: f64, slope: f64, offset: f64) -> u8 {
-    (slope * raw.max(1.0).log2() + offset).round().clamp(0.0, 255.0) as u8
+    (slope * raw.max(1.0).log2() + offset)
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 /// Compresses a non-negative raw patina onto a `u8`, linear in `log2(raw)`: every doubling of
@@ -162,7 +170,10 @@ mod tests {
     #[test]
     fn patina_inputs_has_no_downvote_field() {
         let inputs = PatinaInputs {
-            authors: vec![AuthorMarks { posts: 3, upvotes: 1 }],
+            authors: vec![AuthorMarks {
+                posts: 3,
+                upvotes: 1,
+            }],
             active_months: 2,
         };
         // If a `downvotes` field existed, this struct literal would need to name it.
@@ -184,15 +195,24 @@ mod tests {
         }
 
         fn pulse_inputs_strategy() -> impl Strategy<Value = PulseInputs> {
-            (count_strategy(), count_strategy(), count_strategy(), count_strategy(), weeks_strategy()).prop_map(
-                |(velocity, momentum, distinct_authors, total, weeks_since_first)| PulseInputs {
-                    velocity,
-                    momentum,
-                    distinct_authors,
-                    total,
-                    weeks_since_first,
-                },
+            (
+                count_strategy(),
+                count_strategy(),
+                count_strategy(),
+                count_strategy(),
+                weeks_strategy(),
             )
+                .prop_map(
+                    |(velocity, momentum, distinct_authors, total, weeks_since_first)| {
+                        PulseInputs {
+                            velocity,
+                            momentum,
+                            distinct_authors,
+                            total,
+                            weeks_since_first,
+                        }
+                    },
+                )
         }
 
         proptest! {
@@ -305,7 +325,10 @@ mod tests {
                 proptest::collection::vec(author_marks_strategy(), 0..40),
                 0i64..600,
             )
-                .prop_map(|(authors, active_months)| PatinaInputs { authors, active_months })
+                .prop_map(|(authors, active_months)| PatinaInputs {
+                    authors,
+                    active_months,
+                })
         }
 
         proptest! {

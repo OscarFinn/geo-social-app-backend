@@ -1,37 +1,34 @@
-use axum::{
-    extract::{Path, Query, State},
-    http::{header, StatusCode},
-    Json,
-    response::IntoResponse,
-};
-use uuid::Uuid;
-use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::{
-    auth::middleware::{AuthUser, Caller},
-    common::{validate_coords, IdResponse},
-    error::AppError,
-    state::AppState,
-};
 use super::{
     db::{
-        apply_vote, delete_post, edit_post, fetch_friend_ids,
+        MAP_FAR_RADIUS_M, READABLE_RADIUS_M, apply_vote, delete_post, edit_post, fetch_friend_ids,
         get_map_far, get_map_far_delta, get_map_near, get_map_near_delta, get_map_stats,
-        get_my_deleted_posts, get_my_drafts, get_my_posts,
-        get_post_by_id, get_post_images_by_ids,
-        get_post_stats, get_posts_by_ids,
-        hard_delete_post, insert_post, publish_draft, remove_vote, restore_post,
-        MAP_FAR_RADIUS_M, READABLE_RADIUS_M,
+        get_my_deleted_posts, get_my_drafts, get_my_posts, get_post_by_id, get_post_images_by_ids,
+        get_post_stats, get_posts_by_ids, hard_delete_post, insert_post, publish_draft,
+        remove_vote, restore_post,
     },
     geo::{cell_id_to_u64, lat_lng_to_cells},
     models::{
-        CreatePostRequest, DeletedPostSummary,
-        EditPostRequest, GetPostQuery,
-        MapDeltaQuery, MapQuery, MapStatsQuery, MyPostsQuery, Post, PostImagesRequest, PostImagesResponse, PostStats,
-        PostsByIdsRequest, PostsByIdsResponse, MAX_BY_IDS, MAX_POINT_IMAGES,
+        CreatePostRequest, DeletedPostSummary, EditPostRequest, GetPostQuery, MAX_BY_IDS,
+        MAX_POINT_IMAGES, MapDeltaQuery, MapQuery, MapStatsQuery, MyPostsQuery, Post,
+        PostImagesRequest, PostImagesResponse, PostStats, PostsByIdsRequest, PostsByIdsResponse,
         StatsQuery, VoteRequest,
     },
-    points_codec::{encode_map, encode_map_delta, encode_map_stats, FarCell},
+    points_codec::{FarCell, encode_map, encode_map_delta, encode_map_stats},
 };
+use crate::{
+    auth::middleware::{AuthUser, Caller},
+    common::{IdResponse, validate_coords},
+    error::AppError,
+    state::AppState,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::IntoResponse,
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -51,7 +48,6 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(my_deleted_posts))
         .routes(routes!(my_drafts))
 }
-
 
 /// Create a new post (or save as draft). Requires bearer token.
 #[utoipa::path(
@@ -75,7 +71,9 @@ async fn create_post(
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
     if body.body.chars().count() > 1000 {
-        return Err(AppError::BadRequest("body cannot exceed 1000 characters".into()));
+        return Err(AppError::BadRequest(
+            "body cannot exceed 1000 characters".into(),
+        ));
     }
     let post_id = insert_post(
         &state.pool,
@@ -110,9 +108,14 @@ async fn stats(
     caller: Caller,
     Query(params): Query<StatsQuery>,
 ) -> Result<Json<Vec<PostStats>>, AppError> {
-    let ids: Vec<uuid::Uuid> = params.ids
+    let ids: Vec<uuid::Uuid> = params
+        .ids
         .split(',')
-        .map(|s| s.trim().parse().map_err(|_| AppError::BadRequest(format!("invalid id '{s}'"))))
+        .map(|s| {
+            s.trim()
+                .parse()
+                .map_err(|_| AppError::BadRequest(format!("invalid id '{s}'")))
+        })
         .collect::<Result<_, _>>()?;
     let result = get_post_stats(&state.pool, &ids, caller).await?;
     Ok(Json(result))
@@ -380,7 +383,9 @@ async fn posts_by_ids(
 ) -> Result<Json<PostsByIdsResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
     if body.ids.len() > MAX_BY_IDS {
-        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_BY_IDS}")));
+        return Err(AppError::BadRequest(format!(
+            "ids must not exceed {MAX_BY_IDS}"
+        )));
     }
     body.ids.sort_unstable();
     body.ids.dedup();
@@ -410,7 +415,9 @@ async fn point_images(
 ) -> Result<Json<PostImagesResponse>, AppError> {
     validate_coords(body.lat, body.lng)?;
     if body.ids.len() > MAX_POINT_IMAGES {
-        return Err(AppError::BadRequest(format!("ids must not exceed {MAX_POINT_IMAGES}")));
+        return Err(AppError::BadRequest(format!(
+            "ids must not exceed {MAX_POINT_IMAGES}"
+        )));
     }
     body.ids.sort_unstable();
     body.ids.dedup();
@@ -445,10 +452,15 @@ async fn map(
     Query(params): Query<MapQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
-    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let outer = params
+        .outer
+        .unwrap_or(READABLE_RADIUS_M)
+        .min(READABLE_RADIUS_M);
     let inner = params.inner.unwrap_or(0.0);
     if inner < 0.0 || inner >= outer {
-        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+        return Err(AppError::BadRequest(
+            "inner must be >= 0 and < outer".into(),
+        ));
     }
 
     // One friend prefetch shared across both layers — get_map_near and get_map_far each take the
@@ -457,17 +469,34 @@ async fn map(
     let friends = fetch_friend_ids(&state.pool, caller).await?;
 
     let (mut near, snapshot_at) = get_map_near(
-        &state.pool, params.lat, params.lng, inner, outer, caller, &friends,
-    ).await?;
+        &state.pool,
+        params.lat,
+        params.lng,
+        inner,
+        outer,
+        caller,
+        &friends,
+    )
+    .await?;
 
     let far = if inner == 0.0 {
-        let far_cell_strs = lat_lng_to_cells(params.lat, params.lng, h3o::Resolution::Nine, MAP_FAR_RADIUS_M)?;
+        let far_cell_strs = lat_lng_to_cells(
+            params.lat,
+            params.lng,
+            h3o::Resolution::Nine,
+            MAP_FAR_RADIUS_M,
+        )?;
 
         let by_cell = get_map_far(&state.pool, &far_cell_strs, &friends).await?;
         let cells = by_cell
             .into_iter()
             .map(|(cell, agg)| {
-                Ok(FarCell { cell_id: cell_id_to_u64(&cell)?, pulse: agg.pulse, patina: agg.patina, friend_ids: agg.friend_ids })
+                Ok(FarCell {
+                    cell_id: cell_id_to_u64(&cell)?,
+                    pulse: agg.pulse,
+                    patina: agg.patina,
+                    friend_ids: agg.friend_ids,
+                })
             })
             .collect::<Result<Vec<_>, AppError>>()?;
         Some(cells)
@@ -505,32 +534,59 @@ async fn map_delta(
 ) -> Result<impl IntoResponse, AppError> {
     validate_coords(params.lat, params.lng)?;
     validate_coords(params.prev_lat, params.prev_lng)?;
-    let outer = params.outer.unwrap_or(READABLE_RADIUS_M).min(READABLE_RADIUS_M);
+    let outer = params
+        .outer
+        .unwrap_or(READABLE_RADIUS_M)
+        .min(READABLE_RADIUS_M);
     let inner = params.inner.unwrap_or(0.0);
     if inner < 0.0 || inner >= outer {
-        return Err(AppError::BadRequest("inner must be >= 0 and < outer".into()));
+        return Err(AppError::BadRequest(
+            "inner must be >= 0 and < outer".into(),
+        ));
     }
 
     // One friend prefetch shared by both layers.
     let friends = fetch_friend_ids(&state.pool, caller).await?;
 
     let (mut upserts, mut removed, snapshot_at) = get_map_near_delta(
-        &state.pool, params.lat, params.lng, params.prev_lat, params.prev_lng,
-        inner, outer, params.since, caller, &friends,
-    ).await?;
+        &state.pool,
+        params.lat,
+        params.lng,
+        params.prev_lat,
+        params.prev_lng,
+        inner,
+        outer,
+        params.since,
+        caller,
+        &friends,
+    )
+    .await?;
 
     // Far reconciliation rides the first (inner == 0) call only.
     let (far, removed_cells) = if inner == 0.0 {
         let (cells, removed_cells) = get_map_far_delta(
-            &state.pool, params.lat, params.lng, params.prev_lat, params.prev_lng, params.since, &friends,
-        ).await?;
+            &state.pool,
+            params.lat,
+            params.lng,
+            params.prev_lat,
+            params.prev_lng,
+            params.since,
+            &friends,
+        )
+        .await?;
         (Some(cells), Some(removed_cells))
     } else {
         (None, None)
     };
 
     let bytes = encode_map_delta(
-        params.lat, params.lng, snapshot_at, &mut upserts, removed.as_deref_mut(), far, removed_cells,
+        params.lat,
+        params.lng,
+        snapshot_at,
+        &mut upserts,
+        removed.as_deref_mut(),
+        far,
+        removed_cells,
     );
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }
@@ -562,8 +618,14 @@ async fn map_stats(
 
     let friends = fetch_friend_ids(&state.pool, caller).await?;
     let (mut near, far, removed_cells, snapshot_at) = get_map_stats(
-        &state.pool, params.lat, params.lng, params.since, caller, &friends,
-    ).await?;
+        &state.pool,
+        params.lat,
+        params.lng,
+        params.since,
+        caller,
+        &friends,
+    )
+    .await?;
 
     let bytes = encode_map_stats(&mut near, far, removed_cells, snapshot_at);
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))

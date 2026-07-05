@@ -14,13 +14,19 @@ mod tests {
     #[test]
     fn future_timestamp_clamps_to_zero() {
         let base = Utc::now();
-        assert_eq!(delta_seconds(base, base + chrono::Duration::seconds(120)), 0);
+        assert_eq!(
+            delta_seconds(base, base + chrono::Duration::seconds(120)),
+            0
+        );
     }
 
     #[test]
     fn counts_seconds_back_from_base() {
         let base = Utc::now();
-        assert_eq!(delta_seconds(base, base - chrono::Duration::seconds(3600)), 3600);
+        assert_eq!(
+            delta_seconds(base, base - chrono::Duration::seconds(3600)),
+            3600
+        );
     }
 
     #[test]

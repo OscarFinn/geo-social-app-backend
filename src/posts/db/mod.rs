@@ -1,7 +1,7 @@
-use sqlx::QueryBuilder;
-use uuid::Uuid;
 use crate::auth::middleware::Caller;
 use crate::error::AppError;
+use sqlx::QueryBuilder;
+use uuid::Uuid;
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
@@ -22,7 +22,9 @@ pub const MAP_FAR_RADIUS_M: f64 = 5000.0;
 pub(super) fn push_readable_predicate(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     match caller {
         Caller::Guest => {
-            qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility = 'public')");
+            qb.push(
+                "(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility = 'public')",
+            );
         }
         Caller::User(id) => {
             qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND (p.visibility = 'public' OR p.user_id = ");
@@ -48,14 +50,25 @@ fn push_dwithin_expr(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, 
     qb.push(format!("), 4326)::geography, {radius_m})"));
 }
 
-pub(super) fn push_st_dwithin(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, radius_m: f64) {
+pub(super) fn push_st_dwithin(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    lat: f64,
+    lng: f64,
+    radius_m: f64,
+) {
     qb.push(" AND ");
     push_dwithin_expr(qb, lat, lng, radius_m);
 }
 
 /// Restricts to posts in the `(inner, outer]` metre band around the point. `inner = 0` is the full
 /// disc out to `outer`.
-pub(super) fn push_annulus(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, inner: f64, outer: f64) {
+pub(super) fn push_annulus(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    lat: f64,
+    lng: f64,
+    inner: f64,
+    outer: f64,
+) {
     push_st_dwithin(qb, lat, lng, outer);
     if inner > 0.0 {
         qb.push(" AND NOT ");
@@ -66,7 +79,13 @@ pub(super) fn push_annulus(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng:
 /// The single-post geofence rule: the caller's own posts are readable from anywhere, everyone
 /// else's only within `radius_m`. A guest has no own posts, so this collapses to in-range only —
 /// which keeps the geofence absolute (only an author escapes it).
-pub(super) fn push_own_or_in_range(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, lat: f64, lng: f64, radius_m: f64) {
+pub(super) fn push_own_or_in_range(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    caller: Caller,
+    lat: f64,
+    lng: f64,
+    radius_m: f64,
+) {
     match caller {
         Caller::User(id) => {
             qb.push(" AND (p.user_id = ");
@@ -87,7 +106,9 @@ pub(super) fn push_user_vote_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: 
             qb.push_bind(id);
             qb.push(") AS user_vote");
         }
-        Caller::Guest => { qb.push("NULL::text AS user_vote"); }
+        Caller::Guest => {
+            qb.push("NULL::text AS user_vote");
+        }
     }
 }
 
@@ -99,7 +120,9 @@ pub(super) fn push_is_friend_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: 
             qb.push_bind(id);
             qb.push(" AND f.friend_id = p.user_id) AS is_friend");
         }
-        Caller::Guest => { qb.push("false AS is_friend"); }
+        Caller::Guest => {
+            qb.push("false AS is_friend");
+        }
     }
 }
 
@@ -111,7 +134,9 @@ pub(super) fn push_is_own_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Cal
             qb.push_bind(id);
             qb.push(") AS is_own");
         }
-        Caller::Guest => { qb.push("false AS is_own"); }
+        Caller::Guest => {
+            qb.push("false AS is_own");
+        }
     }
 }
 
@@ -120,7 +145,7 @@ pub(super) fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Ca
         "SELECT p.id, p.user_id, u.username, u.display_name, u.avatar_url, p.body,
                 ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
                 p.image_url, p.post_type, p.visibility,
-                p.upvotes, p.downvotes, p.pinned_at, p.published_at, "
+                p.upvotes, p.downvotes, p.pinned_at, p.published_at, ",
     );
     push_user_vote_col(qb, caller);
     qb.push(", (SELECT COUNT(*) FROM comments WHERE post_id = p.id) AS comment_count, ");
@@ -143,10 +168,16 @@ pub(super) fn push_is_friend_col_arr(qb: &mut QueryBuilder<sqlx::Postgres>, frie
 
 /// Readable-row predicate against a prefetched friend list. Mirrors [`push_readable_predicate`]
 /// with the `friends`-tier branch resolved by array membership instead of a subquery.
-pub(super) fn push_readable_predicate_arr(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller, friends: &[Uuid]) {
+pub(super) fn push_readable_predicate_arr(
+    qb: &mut QueryBuilder<sqlx::Postgres>,
+    caller: Caller,
+    friends: &[Uuid],
+) {
     match caller {
         Caller::Guest => {
-            qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility = 'public')");
+            qb.push(
+                "(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND p.visibility = 'public')",
+            );
         }
         Caller::User(id) => {
             qb.push("(p.deleted_at IS NULL AND p.published_at IS NOT NULL AND (p.visibility = 'public' OR p.user_id = ");

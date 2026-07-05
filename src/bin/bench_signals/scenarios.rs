@@ -6,7 +6,10 @@ use chrono::{Duration, Utc};
 use uuid::Uuid;
 
 use super::model::{Scenario, SeedPost, SeedUser};
-use super::timing::{fixed_ago, largest_remainder_even, round_robin_months, uniform_spread, uniform_spread_range, zipf_shares};
+use super::timing::{
+    fixed_ago, largest_remainder_even, round_robin_months, uniform_spread, uniform_spread_range,
+    zipf_shares,
+};
 
 // Remote mid-Pacific placement — nowhere near loadgen's London anchors, so this bench's cells
 // never collide with dev/loadgen data in a shared database. Cells are stepped by latitude only;
@@ -80,12 +83,22 @@ fn family_scenario(
             i += 1;
         }
     }
-    Scenario { name, cell, users, posts }
+    Scenario {
+        name,
+        cell,
+        users,
+        posts,
+    }
 }
 
 /// Builds a pulse-family scenario: one post per author (breadth tracks volume), each post at its
 /// entry in `timestamps`.
-fn pulse_scenario(name: &'static str, cell_idx: usize, timestamps: Vec<chrono::DateTime<Utc>>, next_n: &mut usize) -> Scenario {
+fn pulse_scenario(
+    name: &'static str,
+    cell_idx: usize,
+    timestamps: Vec<chrono::DateTime<Utc>>,
+    next_n: &mut usize,
+) -> Scenario {
     let (cell, lat, lng) = scenario_cell(cell_idx);
     let users = make_users(next_n, timestamps.len());
     let posts = timestamps
@@ -101,7 +114,12 @@ fn pulse_scenario(name: &'static str, cell_idx: usize, timestamps: Vec<chrono::D
             published_at,
         })
         .collect();
-    Scenario { name, cell, users, posts }
+    Scenario {
+        name,
+        cell,
+        users,
+        posts,
+    }
 }
 
 /// The full scenario set, in the order the spec lists them. `next_n` (the user-namespace counter)
@@ -114,58 +132,169 @@ pub fn all_scenarios() -> Vec<Scenario> {
     let mut scenarios = Vec::new();
 
     // ── Patina: distribution family (10,000 posts, 6 months tenure, 0 upvotes) ──────────────────
-    scenarios.push(family_scenario("dist-monoculture", next_idx(&mut cell_idx), vec![10_000], 6, 0, &mut next_n));
-    scenarios.push(family_scenario("dist-oligarchy", next_idx(&mut cell_idx), vec![1_000; 10], 6, 0, &mut next_n));
-    scenarios.push(family_scenario("dist-broad", next_idx(&mut cell_idx), vec![10; 1_000], 6, 0, &mut next_n));
-    scenarios.push(family_scenario("dist-flat", next_idx(&mut cell_idx), vec![1; 10_000], 6, 0, &mut next_n));
-    scenarios.push(family_scenario("dist-zipf", next_idx(&mut cell_idx), zipf_shares(10_000, 1_000), 6, 0, &mut next_n));
+    scenarios.push(family_scenario(
+        "dist-monoculture",
+        next_idx(&mut cell_idx),
+        vec![10_000],
+        6,
+        0,
+        &mut next_n,
+    ));
+    scenarios.push(family_scenario(
+        "dist-oligarchy",
+        next_idx(&mut cell_idx),
+        vec![1_000; 10],
+        6,
+        0,
+        &mut next_n,
+    ));
+    scenarios.push(family_scenario(
+        "dist-broad",
+        next_idx(&mut cell_idx),
+        vec![10; 1_000],
+        6,
+        0,
+        &mut next_n,
+    ));
+    scenarios.push(family_scenario(
+        "dist-flat",
+        next_idx(&mut cell_idx),
+        vec![1; 10_000],
+        6,
+        0,
+        &mut next_n,
+    ));
+    scenarios.push(family_scenario(
+        "dist-zipf",
+        next_idx(&mut cell_idx),
+        zipf_shares(10_000, 1_000),
+        6,
+        0,
+        &mut next_n,
+    ));
 
     // ── Patina: intensity ladders (authors = total/10, uniform over tenure, 0 upvotes) ──────────
     let ladder_totals = [100i64, 1_000, 10_000, 100_000];
-    let ladder_fixed_names = ["ladder-fixed-100", "ladder-fixed-1k", "ladder-fixed-10k", "ladder-fixed-100k"];
+    let ladder_fixed_names = [
+        "ladder-fixed-100",
+        "ladder-fixed-1k",
+        "ladder-fixed-10k",
+        "ladder-fixed-100k",
+    ];
     for (name, &total) in ladder_fixed_names.iter().zip(ladder_totals.iter()) {
         let authors = (total / 10) as usize;
-        scenarios.push(family_scenario(name, next_idx(&mut cell_idx), vec![10; authors], 12, 0, &mut next_n));
+        scenarios.push(family_scenario(
+            name,
+            next_idx(&mut cell_idx),
+            vec![10; authors],
+            12,
+            0,
+            &mut next_n,
+        ));
     }
-    let ladder_grow_names = ["ladder-grow-100", "ladder-grow-1k", "ladder-grow-10k", "ladder-grow-100k"];
+    let ladder_grow_names = [
+        "ladder-grow-100",
+        "ladder-grow-1k",
+        "ladder-grow-10k",
+        "ladder-grow-100k",
+    ];
     let ladder_grow_months = [1i64, 3, 12, 24];
-    for ((name, &total), &months) in ladder_grow_names.iter().zip(ladder_totals.iter()).zip(ladder_grow_months.iter()) {
+    for ((name, &total), &months) in ladder_grow_names
+        .iter()
+        .zip(ladder_totals.iter())
+        .zip(ladder_grow_months.iter())
+    {
         let authors = (total / 10) as usize;
-        scenarios.push(family_scenario(name, next_idx(&mut cell_idx), vec![10; authors], months, 0, &mut next_n));
+        scenarios.push(family_scenario(
+            name,
+            next_idx(&mut cell_idx),
+            vec![10; authors],
+            months,
+            0,
+            &mut next_n,
+        ));
     }
 
     // ── Patina: voting (upvotes spread evenly across the cell's posts) ─────────────────────────
     let vote_names = ["vote-0", "vote-1k", "vote-10k", "vote-100k"];
     let vote_totals = [0i64, 1_000, 10_000, 100_000];
     for (name, &upvotes) in vote_names.iter().zip(vote_totals.iter()) {
-        scenarios.push(family_scenario(name, next_idx(&mut cell_idx), vec![4; 50], 6, upvotes, &mut next_n));
+        scenarios.push(family_scenario(
+            name,
+            next_idx(&mut cell_idx),
+            vec![4; 50],
+            6,
+            upvotes,
+            &mut next_n,
+        ));
     }
     let vote_small_names = ["vote-small-0", "vote-small-10k"];
     let vote_small_totals = [0i64, 10_000];
     for (name, &upvotes) in vote_small_names.iter().zip(vote_small_totals.iter()) {
-        scenarios.push(family_scenario(name, next_idx(&mut cell_idx), vec![2; 5], 6, upvotes, &mut next_n));
+        scenarios.push(family_scenario(
+            name,
+            next_idx(&mut cell_idx),
+            vec![2; 5],
+            6,
+            upvotes,
+            &mut next_n,
+        ));
     }
 
     // ── Patina: claim anchors ────────────────────────────────────────────────────────────────────
-    scenarios.push(family_scenario("patina-spam", next_idx(&mut cell_idx), vec![2_500; 2], 1, 0, &mut next_n));
-    scenarios.push(family_scenario("patina-landmark", next_idx(&mut cell_idx), vec![1; 400], 24, 0, &mut next_n));
+    scenarios.push(family_scenario(
+        "patina-spam",
+        next_idx(&mut cell_idx),
+        vec![2_500; 2],
+        1,
+        0,
+        &mut next_n,
+    ));
+    scenarios.push(family_scenario(
+        "patina-landmark",
+        next_idx(&mut cell_idx),
+        vec![1; 400],
+        24,
+        0,
+        &mut next_n,
+    ));
 
     // ── Pulse family (1 post per author; 0 upvotes) ─────────────────────────────────────────────
     let steady_26w = || uniform_spread(now, 260, Duration::weeks(26));
 
     let mut spike_today = steady_26w();
     spike_today.extend(fixed_ago(now, 100, Duration::hours(12)));
-    scenarios.push(pulse_scenario("pulse-spike-today", next_idx(&mut cell_idx), spike_today, &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-spike-today",
+        next_idx(&mut cell_idx),
+        spike_today,
+        &mut next_n,
+    ));
 
     let mut spike_3d = steady_26w();
     spike_3d.extend(fixed_ago(now, 100, Duration::hours(72)));
-    scenarios.push(pulse_scenario("pulse-spike-3d", next_idx(&mut cell_idx), spike_3d, &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-spike-3d",
+        next_idx(&mut cell_idx),
+        spike_3d,
+        &mut next_n,
+    ));
 
     let mut spike_10d = steady_26w();
     spike_10d.extend(fixed_ago(now, 100, Duration::hours(240)));
-    scenarios.push(pulse_scenario("pulse-spike-10d", next_idx(&mut cell_idx), spike_10d, &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-spike-10d",
+        next_idx(&mut cell_idx),
+        spike_10d,
+        &mut next_n,
+    ));
 
-    scenarios.push(pulse_scenario("pulse-steady", next_idx(&mut cell_idx), steady_26w(), &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-steady",
+        next_idx(&mut cell_idx),
+        steady_26w(),
+        &mut next_n,
+    ));
 
     scenarios.push(pulse_scenario(
         "pulse-dormant",
@@ -182,11 +311,21 @@ pub fn all_scenarios() -> Vec<Scenario> {
     ));
 
     let park_steady = || uniform_spread(now, 52, Duration::weeks(26));
-    scenarios.push(pulse_scenario("pulse-park-steady", next_idx(&mut cell_idx), park_steady(), &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-park-steady",
+        next_idx(&mut cell_idx),
+        park_steady(),
+        &mut next_n,
+    ));
 
     let mut park_surge = park_steady();
     park_surge.extend(uniform_spread(now, 20, Duration::days(6)));
-    scenarios.push(pulse_scenario("pulse-park-surge", next_idx(&mut cell_idx), park_surge, &mut next_n));
+    scenarios.push(pulse_scenario(
+        "pulse-park-surge",
+        next_idx(&mut cell_idx),
+        park_surge,
+        &mut next_n,
+    ));
 
     scenarios.push(pulse_scenario(
         "pulse-young-guard",
