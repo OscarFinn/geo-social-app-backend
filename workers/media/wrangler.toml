@@ -1,0 +1,13 @@
+name = "media"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+
+# The bucket is served through this Worker's binding only (bucket stays private).
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "geosocial-media"
+
+# MEDIA_SIGNING_SECRET is NOT set here — it is a secret:
+#   prod:  wrangler secret put MEDIA_SIGNING_SECRET
+#   local: workers/media/.dev.vars (gitignored)
+# A custom domain / route is added at deploy time (needs the Cloudflare zone).

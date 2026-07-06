@@ -1,0 +1,2 @@
+# Copy to .dev.vars (gitignored) and set the SAME value as the backend's .env MEDIA_SIGNING_SECRET.
+MEDIA_SIGNING_SECRET=replace-with-the-same-secret-as-backend
