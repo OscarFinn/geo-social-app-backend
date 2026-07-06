@@ -4,10 +4,14 @@ pub mod comments;
 pub mod common;
 pub mod config;
 pub mod error;
+pub mod geo;
+pub mod map;
 pub mod media;
 pub mod posts;
 pub mod social;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod users;
 
 use axum::{
@@ -36,6 +40,7 @@ pub fn build_app(state: AppState) -> Router {
     let (router, api) = OpenApiRouter::new()
         .merge(auth::routes::routes())
         .merge(posts::routes::routes())
+        .merge(map::routes::routes())
         .merge(comments::routes::routes())
         .merge(users::routes::routes())
         .merge(social::routes::routes())

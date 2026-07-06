@@ -344,7 +344,7 @@ fn generate_posts(
             let lat = anchor_lat + norm_lat.sample(rng);
             let lng = anchor_lng + norm_lng.sample(rng);
 
-            let h3_r9 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
+            let h3_r9 = backend::geo::h3_cells(lat, lng).expect("valid coordinates");
 
             let pt_idx = weighted(rng, &post_type_weights);
             let post_type = ["text_only", "camera", "album"][pt_idx];
@@ -434,7 +434,7 @@ fn generate_corridor_posts(count: usize, rng: &mut StdRng, users: &[User]) -> Ve
             let user = &users[rng.gen_range(0..users.len())];
             let lat = rng.gen_range(lat_lo..lat_hi);
             let lng = rng.gen_range(CORRIDOR_LNG - lng_half..CORRIDOR_LNG + lng_half);
-            let h3_r9 = backend::posts::geo::h3_cells(lat, lng).expect("valid coordinates");
+            let h3_r9 = backend::geo::h3_cells(lat, lng).expect("valid coordinates");
             let pinned_at = now - Duration::seconds(rng.gen_range(0..two_years_secs));
             Post {
                 id: Uuid::now_v7(),

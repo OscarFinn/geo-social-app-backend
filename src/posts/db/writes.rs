@@ -1,6 +1,6 @@
-use super::super::geo::h3_cells;
 use super::super::models::{EditPostRequest, PostType, Visibility};
 use super::{SOFT_DELETE_DAYS, post_visible_to, recalculate_vote_counts};
+use crate::geo::h3_cells;
 use crate::{auth::middleware::Caller, common::forbidden_or_not_found, error::AppError};
 use sqlx::{PgPool, QueryBuilder, Row};
 use uuid::Uuid;

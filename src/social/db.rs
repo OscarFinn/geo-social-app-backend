@@ -1,4 +1,5 @@
 use super::models::{FriendRequestResult, FriendRequestView, Relationship};
+use crate::auth::middleware::Caller;
 use crate::{common::forbidden_or_not_found, error::AppError, users::models::UserCard};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -257,6 +258,25 @@ pub async fn unfriend(pool: &PgPool, caller: Uuid, friend_id: Uuid) -> Result<()
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+// ── Map support ────────────────────────────────────────────────────────────────
+
+/// The caller's friend ids, or an empty list for a guest. Fetched once so the points query can
+/// resolve friendship by array membership instead of a per-row subquery. `pub(crate)` so callers
+/// that need to share one prefetch across multiple queries (e.g. the `/map` handler, across its
+/// near and far layers) can fetch it themselves instead of going through
+/// [`crate::map::db::get_map_near`].
+pub(crate) async fn fetch_friend_ids(pool: &PgPool, caller: Caller) -> Result<Vec<Uuid>, AppError> {
+    match caller {
+        Caller::User(id) => Ok(sqlx::query_scalar(
+            "SELECT friend_id FROM friendships WHERE user_id = $1",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?),
+        Caller::Guest => Ok(Vec::new()),
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

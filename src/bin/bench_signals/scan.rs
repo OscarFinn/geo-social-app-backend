@@ -7,7 +7,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use backend::posts::far_signals::AuthorMarks;
+use backend::map::far_signals::AuthorMarks;
 
 /// One cell's raw pulse inputs, before `distinct_authors` (which comes from the author-marks scan)
 /// is folded in.

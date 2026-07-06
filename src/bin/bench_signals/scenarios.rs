@@ -22,8 +22,8 @@ const CELL_STEP_DEG: f64 = 0.05;
 /// dead-centre of this cell (`geo::cell_center`), the same way `loadgen` derives its corridor cells.
 fn scenario_cell(idx: usize) -> (String, f64, f64) {
     let lat = BASE_LAT - idx as f64 * CELL_STEP_DEG;
-    let cell = backend::posts::geo::h3_cells(lat, BASE_LNG).expect("valid seed coordinates");
-    let (clat, clng) = backend::posts::geo::cell_center(&cell).expect("valid seed cell");
+    let cell = backend::geo::h3_cells(lat, BASE_LNG).expect("valid seed coordinates");
+    let (clat, clng) = backend::geo::cell_center(&cell).expect("valid seed cell");
     (cell, clat, clng)
 }
 

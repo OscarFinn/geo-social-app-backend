@@ -383,7 +383,7 @@ async fn main() -> anyhow::Result<()> {
     println!("Seeding {} posts...", posts.len());
     let mut post_ids: Vec<Uuid> = Vec::new();
     for (user_id, lat, lng, body, has_image) in posts {
-        let r9 = backend::posts::geo::h3_cells(*lat, *lng)?;
+        let r9 = backend::geo::h3_cells(*lat, *lng)?;
         let wkt = format!("POINT({lng} {lat})");
         let image_key = has_image.then(|| format!("posts/{}.webp", Uuid::new_v4()));
         let post_type = if *has_image { "camera" } else { "text_only" };

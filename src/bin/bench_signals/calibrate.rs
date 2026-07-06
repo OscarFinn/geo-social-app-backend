@@ -4,7 +4,7 @@
 
 use sqlx::PgPool;
 
-use backend::posts::far_signals::{self, PatinaInputs, PulseInputs};
+use backend::map::far_signals::{self, PatinaInputs, PulseInputs};
 
 use super::report::{
     TopPatinaCell, print_byte_histogram, print_percentiles, print_top_patina_cells,

@@ -5,8 +5,8 @@
 
 use sqlx::PgPool;
 
-use backend::posts::db::get_map_far;
-use backend::posts::far_signals::{self, PatinaInputs, PulseInputs};
+use backend::map::db::get_map_far;
+use backend::map::far_signals::{self, PatinaInputs, PulseInputs};
 
 use super::model::Scenario;
 use super::report::{self, ScenarioResult};

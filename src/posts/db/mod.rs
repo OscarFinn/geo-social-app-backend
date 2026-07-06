@@ -5,10 +5,6 @@ use uuid::Uuid;
 
 pub const READABLE_RADIUS_M: f64 = 500.0;
 pub const SOFT_DELETE_DAYS: i32 = 30;
-/// Far-layer settling radius for `/map`'s pulse/patina layer. Intentionally wide (5 km) for now to
-/// load-test the far aggregation at its heaviest cell count; production will cut this to a
-/// near-edge glow radius once the query cost is characterised at scale.
-pub const MAP_FAR_RADIUS_M: f64 = 5000.0;
 
 // ── Shared query builder helpers ──────────────────────────────────────────────
 
@@ -50,7 +46,9 @@ fn push_dwithin_expr(qb: &mut QueryBuilder<sqlx::Postgres>, lat: f64, lng: f64, 
     qb.push(format!("), 4326)::geography, {radius_m})"));
 }
 
-pub(super) fn push_st_dwithin(
+/// `pub(crate)`: also used by `map::db`, which builds the near/far layers over the same
+/// distance predicate.
+pub(crate) fn push_st_dwithin(
     qb: &mut QueryBuilder<sqlx::Postgres>,
     lat: f64,
     lng: f64,
@@ -61,8 +59,8 @@ pub(super) fn push_st_dwithin(
 }
 
 /// Restricts to posts in the `(inner, outer]` metre band around the point. `inner = 0` is the full
-/// disc out to `outer`.
-pub(super) fn push_annulus(
+/// disc out to `outer`. `pub(crate)`: also used by `map::db`'s near-layer queries.
+pub(crate) fn push_annulus(
     qb: &mut QueryBuilder<sqlx::Postgres>,
     lat: f64,
     lng: f64,
@@ -127,7 +125,8 @@ pub(super) fn push_is_friend_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: 
 }
 
 /// `is_own` projection — whether the caller authored the row; always false for a guest.
-pub(super) fn push_is_own_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
+/// `pub(crate)`: also used by `map::db`'s near-layer select.
+pub(crate) fn push_is_own_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     match caller {
         Caller::User(id) => {
             qb.push("(p.user_id = ");
@@ -159,16 +158,19 @@ pub(super) fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Ca
 // empty list (a guest, or a user with no friends) makes every `= ANY` false, matching the guest
 // behaviour of the originals.
 
-/// `is_friend` projection against a prefetched friend list.
-pub(super) fn push_is_friend_col_arr(qb: &mut QueryBuilder<sqlx::Postgres>, friends: &[Uuid]) {
+/// `is_friend` projection against a prefetched friend list. `pub(crate)`: also used by
+/// `map::db`'s near-layer select.
+pub(crate) fn push_is_friend_col_arr(qb: &mut QueryBuilder<sqlx::Postgres>, friends: &[Uuid]) {
     qb.push("(p.user_id = ANY(");
     qb.push_bind(friends);
     qb.push(")) AS is_friend");
 }
 
 /// Readable-row predicate against a prefetched friend list. Mirrors [`push_readable_predicate`]
-/// with the `friends`-tier branch resolved by array membership instead of a subquery.
-pub(super) fn push_readable_predicate_arr(
+/// with the `friends`-tier branch resolved by array membership instead of a subquery. `pub(crate)`:
+/// also used by `map::db`, whose near/far/stats queries all resolve visibility against a
+/// prefetched friend list rather than a per-row subquery.
+pub(crate) fn push_readable_predicate_arr(
     qb: &mut QueryBuilder<sqlx::Postgres>,
     caller: Caller,
     friends: &[Uuid],
