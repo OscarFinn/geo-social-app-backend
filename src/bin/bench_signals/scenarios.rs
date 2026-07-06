@@ -125,6 +125,9 @@ fn pulse_scenario(
 /// The full scenario set, in the order the spec lists them. `next_n` (the user-namespace counter)
 /// and each scenario's cell index thread through so every scenario gets disjoint users and a
 /// distinct cell.
+// Pushes, not one `vec![…]`: every element threads `&mut next_n` / `&mut cell_idx`, which a
+// single vec! expression cannot borrow mutably more than once.
+#[allow(clippy::vec_init_then_push)]
 pub fn all_scenarios() -> Vec<Scenario> {
     let mut next_n = 0usize;
     let mut cell_idx = 0usize;
