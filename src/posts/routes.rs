@@ -9,7 +9,7 @@ use super::{
     geo::{cell_id_to_u64, lat_lng_to_cells},
     models::{
         CreatePostRequest, DeletedPostSummary, EditPostRequest, GetPostQuery, MAX_BY_IDS,
-        MAX_POINT_IMAGES, MapDeltaQuery, MapQuery, MapStatsQuery, MyPostsQuery, Post,
+        MAX_POINT_IMAGES, MapDeltaQuery, MapQuery, MapStatsQuery, MyPostsQuery, Post, PostImage,
         PostImagesRequest, PostImagesResponse, PostStats, PostsByIdsRequest, PostsByIdsResponse,
         StatsQuery, VoteRequest,
     },
@@ -19,6 +19,7 @@ use crate::{
     auth::middleware::{AuthUser, Caller},
     common::{IdResponse, validate_coords},
     error::AppError,
+    media::models::{SignedMedia, validate_post_image_key},
     state::AppState,
 };
 use axum::{
@@ -75,13 +76,16 @@ async fn create_post(
             "body cannot exceed 1000 characters".into(),
         ));
     }
+    if let Some(key) = body.image_key.as_deref() {
+        validate_post_image_key(key)?;
+    }
     let post_id = insert_post(
         &state.pool,
         auth.user_id,
         &body.body,
         body.lat,
         body.lng,
-        body.image_url.as_deref(),
+        body.image_key.as_deref(),
         body.post_type,
         body.visibility,
         body.publish,
@@ -144,7 +148,8 @@ async fn get_post(
     Query(params): Query<GetPostQuery>,
 ) -> Result<Json<Post>, AppError> {
     validate_coords(params.lat, params.lng)?;
-    let post = get_post_by_id(&state.pool, id, caller, params.lat, params.lng).await?;
+    let mut post = get_post_by_id(&state.pool, id, caller, params.lat, params.lng).await?;
+    post.sign_media(state.config.media_signing_secret.as_bytes());
     Ok(Json(post))
 }
 
@@ -278,10 +283,10 @@ async fn permanent_delete_post(
     auth: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    let image_url = hard_delete_post(&state.pool, id, auth.user_id).await?;
+    let image_key = hard_delete_post(&state.pool, id, auth.user_id).await?;
     // The row is gone regardless; deleting the backing object is best-effort and a
     // failure is reconciled by the cleanup pass rather than failing the request.
-    crate::media::delete::delete_media_by_url(&state, image_url.as_deref()).await;
+    crate::media::delete::delete_media_by_key(&state, image_key.as_deref()).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -323,7 +328,9 @@ async fn my_posts(
     auth: AuthUser,
     Query(params): Query<MyPostsQuery>,
 ) -> Result<Json<Vec<Post>>, AppError> {
-    let posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
+    let mut posts = get_my_posts(&state.pool, auth.user_id, params.limit, params.offset).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    posts.iter_mut().for_each(|p| p.sign_media(secret));
     Ok(Json(posts))
 }
 
@@ -341,7 +348,9 @@ async fn my_deleted_posts(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<DeletedPostSummary>>, AppError> {
-    let posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
+    let mut posts = get_my_deleted_posts(&state.pool, auth.user_id).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    posts.iter_mut().for_each(|p| p.sign_media(secret));
     Ok(Json(posts))
 }
 
@@ -359,7 +368,10 @@ async fn my_drafts(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<Post>>, AppError> {
-    Ok(Json(get_my_drafts(&state.pool, auth.user_id).await?))
+    let mut posts = get_my_drafts(&state.pool, auth.user_id).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    posts.iter_mut().for_each(|p| p.sign_media(secret));
+    Ok(Json(posts))
 }
 
 /// Hydrate a client-chosen page of post IDs into full posts. Enforces the 500 m geofence;
@@ -389,11 +401,13 @@ async fn posts_by_ids(
     }
     body.ids.sort_unstable();
     body.ids.dedup();
-    let posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
+    let mut posts = get_posts_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    posts.iter_mut().for_each(|p| p.sign_media(secret));
     Ok(Json(PostsByIdsResponse { posts }))
 }
 
-/// Batch image URLs for a set of point ids — the cluster-leader thumbnails. Enforces
+/// Batch signed images for a set of point ids — the cluster-leader thumbnails. Enforces
 /// the same 500 m geofence + visibility as /posts/by-ids (own posts regardless of
 /// distance); ids without an image or no longer readable are silently dropped. Open
 /// to guests (public posts in range only).
@@ -403,7 +417,7 @@ async fn posts_by_ids(
     tag = "Posts",
     request_body = PostImagesRequest,
     responses(
-        (status = 200, description = "Image URLs for readable image posts", body = PostImagesResponse),
+        (status = 200, description = "Signed images for readable image posts", body = PostImagesResponse),
         (status = 400, description = "Too many ids or invalid coords"),
         (status = 401, description = "Malformed or expired token"),
     )
@@ -421,7 +435,15 @@ async fn point_images(
     }
     body.ids.sort_unstable();
     body.ids.dedup();
-    let images = get_post_images_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
+    let rows = get_post_images_by_ids(&state.pool, &body.ids, body.lat, body.lng, caller).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    let images = rows
+        .into_iter()
+        .map(|(id, key)| PostImage {
+            id,
+            image: SignedMedia::sign(key, secret),
+        })
+        .collect();
     Ok(Json(PostImagesResponse { images }))
 }
 

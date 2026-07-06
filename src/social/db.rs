@@ -11,7 +11,7 @@ struct RequestRow {
     user_id: Uuid,
     username: String,
     display_name: Option<String>,
-    avatar_url: Option<String>,
+    avatar_key: Option<String>,
 }
 
 impl From<RequestRow> for FriendRequestView {
@@ -23,7 +23,8 @@ impl From<RequestRow> for FriendRequestView {
                 id: r.user_id,
                 username: r.username,
                 display_name: r.display_name,
-                avatar_url: r.avatar_url,
+                avatar_key: r.avatar_key,
+                avatar: None,
             },
         }
     }
@@ -198,7 +199,7 @@ pub async fn list_incoming_requests(
 ) -> Result<Vec<FriendRequestView>, AppError> {
     sqlx::query_as::<_, RequestRow>(
         "SELECT fr.id AS request_id, fr.created_at,
-                u.id AS user_id, u.username, u.display_name, u.avatar_url
+                u.id AS user_id, u.username, u.display_name, u.avatar_key
          FROM friend_requests fr
          JOIN users u ON u.id = fr.requester_id
          WHERE fr.addressee_id = $1
@@ -217,7 +218,7 @@ pub async fn list_outgoing_requests(
 ) -> Result<Vec<FriendRequestView>, AppError> {
     sqlx::query_as::<_, RequestRow>(
         "SELECT fr.id AS request_id, fr.created_at,
-                u.id AS user_id, u.username, u.display_name, u.avatar_url
+                u.id AS user_id, u.username, u.display_name, u.avatar_key
          FROM friend_requests fr
          JOIN users u ON u.id = fr.addressee_id
          WHERE fr.requester_id = $1
@@ -232,7 +233,7 @@ pub async fn list_outgoing_requests(
 
 pub async fn list_friends(pool: &PgPool, caller: Uuid) -> Result<Vec<UserCard>, AppError> {
     sqlx::query_as::<_, UserCard>(
-        "SELECT u.id, u.username, u.display_name, u.avatar_url
+        "SELECT u.id, u.username, u.display_name, u.avatar_key
          FROM friendships f
          JOIN users u ON u.id = f.friend_id
          WHERE f.user_id = $1

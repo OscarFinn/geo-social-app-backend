@@ -14,7 +14,7 @@ pub async fn insert_post(
     body: &str,
     lat: f64,
     lng: f64,
-    image_url: Option<&str>,
+    image_key: Option<&str>,
     post_type: PostType,
     visibility: Visibility,
     publish: bool,
@@ -24,12 +24,12 @@ pub async fn insert_post(
     let wkt = format!("POINT({lng} {lat})");
 
     sqlx::query(
-        "INSERT INTO posts (id, user_id, body, location, h3_r9, image_url, post_type, visibility, published_at)
+        "INSERT INTO posts (id, user_id, body, location, h3_r9, image_key, post_type, visibility, published_at)
          VALUES ($1, $2, $3, ST_GeomFromText($4, 4326), $5, $6, $7, $8, CASE WHEN $9 THEN now() ELSE NULL END)",
     )
     .bind(id).bind(user_id).bind(body).bind(&wkt)
     .bind(&h3_r9)
-    .bind(image_url).bind(post_type).bind(visibility).bind(publish)
+    .bind(image_key).bind(post_type).bind(visibility).bind(publish)
     .execute(pool)
     .await?;
 
@@ -160,7 +160,7 @@ pub async fn restore_post(pool: &PgPool, post_id: Uuid, user_id: Uuid) -> Result
 }
 
 /// Permanently delete an owned, already-soft-deleted post. Returns the deleted row's
-/// `image_url` (if any) via `RETURNING` so the caller can delete the backing R2 object.
+/// `image_key` (if any) via `RETURNING` so the caller can delete the backing R2 object.
 pub async fn hard_delete_post(
     pool: &PgPool,
     post_id: Uuid,
@@ -168,7 +168,7 @@ pub async fn hard_delete_post(
 ) -> Result<Option<String>, AppError> {
     let deleted: Option<(Option<String>,)> = sqlx::query_as(
         "DELETE FROM posts WHERE id = $1 AND user_id = $2 AND deleted_at IS NOT NULL
-         RETURNING image_url",
+         RETURNING image_key",
     )
     .bind(post_id)
     .bind(user_id)
@@ -176,7 +176,7 @@ pub async fn hard_delete_post(
     .await?;
 
     match deleted {
-        Some((image_url,)) => Ok(image_url),
+        Some((image_key,)) => Ok(image_key),
         // No row deleted: distinguish "not yours" (403) from "doesn't exist" (404).
         None => {
             let exists: bool =

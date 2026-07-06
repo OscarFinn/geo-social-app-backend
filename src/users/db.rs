@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub async fn get_me(pool: &PgPool, user_id: Uuid) -> Result<MeProfile, AppError> {
     sqlx::query_as::<_, MeProfile>(
-        "SELECT u.id, u.username, u.email, u.display_name, u.bio, u.avatar_url, u.created_at,
+        "SELECT u.id, u.username, u.email, u.display_name, u.bio, u.avatar_key, u.created_at,
                 (SELECT count(*) FROM posts
                  WHERE user_id = $1 AND deleted_at IS NULL AND published_at IS NOT NULL) AS post_count,
                 (SELECT count(*) FROM friendships WHERE user_id = $1) AS friend_count
@@ -36,13 +36,13 @@ pub async fn update_me(
         "UPDATE users SET
              display_name = CASE WHEN $2::text IS NOT NULL THEN NULLIF(TRIM($2::text), '') ELSE display_name END,
              bio          = CASE WHEN $3::text IS NOT NULL THEN NULLIF(TRIM($3::text), '') ELSE bio END,
-             avatar_url   = CASE WHEN $4::text IS NOT NULL THEN NULLIF(TRIM($4::text), '') ELSE avatar_url END
+             avatar_key   = CASE WHEN $4::text IS NOT NULL THEN NULLIF(TRIM($4::text), '') ELSE avatar_key END
          WHERE id = $1",
     )
     .bind(user_id)
     .bind(req.display_name.as_deref())
     .bind(req.bio.as_deref())
-    .bind(req.avatar_url.as_deref())
+    .bind(req.avatar_key.as_deref())
     .execute(pool)
     .await?;
 
@@ -71,7 +71,7 @@ pub async fn search_users(
     );
     // A guest has no self to exclude, so `$2` is NULL and the exclusion is a no-op.
     sqlx::query_as::<_, UserCard>(
-        "SELECT id, username, display_name, avatar_url
+        "SELECT id, username, display_name, avatar_key
          FROM users
          WHERE (username ILIKE $1 OR display_name ILIKE $1)
            AND ($2::uuid IS NULL OR id <> $2)
@@ -93,7 +93,7 @@ struct UserProfileRow {
     username: String,
     display_name: Option<String>,
     bio: Option<String>,
-    avatar_url: Option<String>,
+    avatar_key: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     post_count: i64,
     friend_count: i64,
@@ -105,7 +105,7 @@ pub async fn get_user_profile(
     target_id: Uuid,
 ) -> Result<UserProfile, AppError> {
     let row = sqlx::query_as::<_, UserProfileRow>(
-        "SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.created_at,
+        "SELECT u.id, u.username, u.display_name, u.bio, u.avatar_key, u.created_at,
                 (SELECT count(*) FROM posts
                  WHERE user_id = $1 AND deleted_at IS NULL AND published_at IS NOT NULL) AS post_count,
                 (SELECT count(*) FROM friendships WHERE user_id = $1) AS friend_count
@@ -128,7 +128,8 @@ pub async fn get_user_profile(
         username: row.username,
         display_name: row.display_name,
         bio: row.bio,
-        avatar_url: row.avatar_url,
+        avatar_key: row.avatar_key,
+        avatar: None,
         created_at: row.created_at,
         post_count: row.post_count,
         friend_count: row.friend_count,
@@ -181,7 +182,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: Some("Alice".into()),
                 bio: Some("Hello world".into()),
-                avatar_url: Some("https://example.com/a.jpg".into()),
+                avatar_key: Some("avatars/11111111-1111-1111-1111-111111111111.jpg".into()),
             },
         )
         .await
@@ -189,8 +190,8 @@ mod tests {
         assert_eq!(profile.display_name.as_deref(), Some("Alice"));
         assert_eq!(profile.bio.as_deref(), Some("Hello world"));
         assert_eq!(
-            profile.avatar_url.as_deref(),
-            Some("https://example.com/a.jpg")
+            profile.avatar_key.as_deref(),
+            Some("avatars/11111111-1111-1111-1111-111111111111.jpg")
         );
     }
 
@@ -203,7 +204,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: Some("Alice".into()),
                 bio: Some("Hello".into()),
-                avatar_url: None,
+                avatar_key: None,
             },
         )
         .await
@@ -215,7 +216,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: None,
                 bio: Some("Updated".into()),
-                avatar_url: None,
+                avatar_key: None,
             },
         )
         .await
@@ -233,7 +234,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: Some("Alice".into()),
                 bio: None,
-                avatar_url: None,
+                avatar_key: None,
             },
         )
         .await
@@ -244,7 +245,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: Some("".into()),
                 bio: None,
-                avatar_url: None,
+                avatar_key: None,
             },
         )
         .await
@@ -261,7 +262,7 @@ mod tests {
             &UpdateMeRequest {
                 display_name: Some("  Bob  ".into()),
                 bio: None,
-                avatar_url: None,
+                avatar_key: None,
             },
         )
         .await

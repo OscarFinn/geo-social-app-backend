@@ -142,9 +142,9 @@ pub(super) fn push_is_own_col(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Cal
 
 pub(super) fn push_post_select(qb: &mut QueryBuilder<sqlx::Postgres>, caller: Caller) {
     qb.push(
-        "SELECT p.id, p.user_id, u.username, u.display_name, u.avatar_url, p.body,
+        "SELECT p.id, p.user_id, u.username, u.display_name, u.avatar_key, p.body,
                 ST_X(p.location) AS lng, ST_Y(p.location) AS lat,
-                p.image_url, p.post_type, p.visibility,
+                p.image_key, p.post_type, p.visibility,
                 p.upvotes, p.downvotes, p.pinned_at, p.published_at, ",
     );
     push_user_vote_col(qb, caller);

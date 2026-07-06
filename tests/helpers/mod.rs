@@ -17,7 +17,7 @@ pub fn test_state(pool: PgPool) -> AppState {
             r2_bucket: "test-bucket".to_string(),
             r2_access_key_id: "test-key-id".to_string(),
             r2_secret_access_key: "test-secret-key".to_string(),
-            media_public_base_url: "https://media.example.com".to_string(),
+            media_signing_secret: "test-signing-secret".to_string(),
         },
     )
 }

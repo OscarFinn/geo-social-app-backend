@@ -31,3 +31,11 @@ pub struct FriendRequestView {
     pub user: UserCard,
     pub created_at: DateTime<Utc>,
 }
+
+impl FriendRequestView {
+    /// Populate the nested [`UserCard`]'s signed-media field. Call once after loading,
+    /// before serialising.
+    pub fn sign_media(&mut self, secret: &[u8]) {
+        self.user.sign_media(secret);
+    }
+}

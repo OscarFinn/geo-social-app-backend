@@ -71,20 +71,20 @@ async fn insert_post_stores_body_and_location(pool: PgPool) {
     assert_eq!(post.body, "hello world");
     assert!((post.lat - LAT).abs() < 1e-6);
     assert!((post.lng - LNG).abs() < 1e-6);
-    assert!(post.image_url.is_none());
+    assert!(post.image_key.is_none());
 }
 
 #[sqlx::test]
-async fn insert_post_stores_image_url(pool: PgPool) {
+async fn insert_post_stores_image_key(pool: PgPool) {
     let user_id = seed_user(&pool).await;
-    let url = "https://cdn.example.com/a.jpg";
+    let key = "posts/11111111-1111-1111-1111-111111111111.webp";
     let post_id = insert_post(
         &pool,
         user_id,
         "with image",
         LAT,
         LNG,
-        Some(url),
+        Some(key),
         PostType::Camera,
         Visibility::Public,
         true,
@@ -94,7 +94,7 @@ async fn insert_post_stores_image_url(pool: PgPool) {
     let post = get_post_by_id(&pool, post_id, Caller::User(user_id), LAT, LNG)
         .await
         .unwrap();
-    assert_eq!(post.image_url.as_deref(), Some(url));
+    assert_eq!(post.image_key.as_deref(), Some(key));
 }
 
 #[sqlx::test]

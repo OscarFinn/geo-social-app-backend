@@ -8,9 +8,9 @@ pub struct Config {
     pub r2_bucket: String,
     pub r2_access_key_id: String,
     pub r2_secret_access_key: String,
-    /// Public base URL images are *read* from (the bucket's custom domain, e.g.
-    /// `https://media.joinpatina.app`). Distinct from the signing endpoint.
-    pub media_public_base_url: String,
+    /// Shared secret used to mint and verify per-key media access tokens (see
+    /// [`crate::media::token`]). Never sent to a client.
+    pub media_signing_secret: String,
 }
 
 impl Config {
@@ -28,7 +28,7 @@ impl Config {
             r2_bucket: require_env("R2_BUCKET"),
             r2_access_key_id: require_env("R2_ACCESS_KEY_ID"),
             r2_secret_access_key: require_env("R2_SECRET_ACCESS_KEY"),
-            media_public_base_url: require_env("MEDIA_PUBLIC_BASE_URL"),
+            media_signing_secret: require_env("MEDIA_SIGNING_SECRET"),
         }
     }
 }

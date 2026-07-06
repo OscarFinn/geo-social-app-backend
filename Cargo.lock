@@ -480,6 +480,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "h3o",
+ "hmac 0.13.0",
  "jsonwebtoken",
  "password-hash",
  "proptest",

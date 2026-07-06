@@ -70,14 +70,8 @@ async fn request_upload_url(
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("presign: {e}")))?;
 
-    let public_url = format!(
-        "{}/{key}",
-        state.config.media_public_base_url.trim_end_matches('/')
-    );
-
     Ok(Json(UploadUrlResponse {
         upload_url: presigned.uri().to_string(),
-        public_url,
         key,
     }))
 }

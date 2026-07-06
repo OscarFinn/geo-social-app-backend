@@ -201,7 +201,7 @@ struct User {
     email: String,
     display_name: Option<String>,
     bio: Option<String>,
-    avatar_url: Option<String>,
+    avatar_key: Option<String>,
     anchor_idx: usize,
     created_at: DateTime<Utc>,
 }
@@ -213,7 +213,7 @@ struct Post {
     lat: f64,
     lng: f64,
     h3_r9: String,
-    image_url: Option<String>,
+    image_key: Option<String>,
     post_type: &'static str,  // 'camera' | 'album' | 'text_only'
     visibility: &'static str, // 'public' | 'friends' | 'private'
     pinned_at: DateTime<Utc>,
@@ -297,15 +297,15 @@ fn generate_users(
             });
             let bio =
                 (rng.r#gen::<f64>() < 0.40).then(|| BIOS[rng.gen_range(0..BIOS.len())].to_string());
-            let avatar_url = (rng.r#gen::<f64>() < 0.30)
-                .then(|| format!("https://picsum.photos/seed/av{n}/200/200"));
+            let avatar_key =
+                (rng.r#gen::<f64>() < 0.30).then(|| format!("avatars/{}.webp", Uuid::new_v4()));
             User {
                 id: Uuid::now_v7(),
                 username: format!("user{n}"),
                 email: format!("user{n}@example.com"),
                 display_name,
                 bio,
-                avatar_url,
+                avatar_key,
                 anchor_idx: pinned_anchor.unwrap_or_else(|| rng.gen_range(0..anchors.len())),
                 // Random created_at within last 3 years (unused field but realistic)
                 created_at: now - Duration::seconds(rng.gen_range(0..3 * 365 * 86400)),
@@ -344,8 +344,8 @@ fn generate_posts(
 
             let pt_idx = weighted(rng, &post_type_weights);
             let post_type = ["text_only", "camera", "album"][pt_idx];
-            let image_url = if post_type != "text_only" {
-                Some(format!("https://picsum.photos/seed/lg{i}/800/600"))
+            let image_key = if post_type != "text_only" {
+                Some(format!("posts/{}.webp", Uuid::new_v4()))
             } else {
                 None
             };
@@ -393,7 +393,7 @@ fn generate_posts(
                 lat,
                 lng,
                 h3_r9,
-                image_url,
+                image_key,
                 post_type,
                 visibility,
                 pinned_at,
@@ -428,7 +428,7 @@ fn generate_corridor_posts(count: usize, rng: &mut StdRng, users: &[User]) -> Ve
                 lat,
                 lng,
                 h3_r9,
-                image_url: None,
+                image_key: None,
                 post_type: "text_only",
                 visibility: "public",
                 pinned_at,
@@ -660,7 +660,7 @@ fn users_copy_row(buf: &mut String, u: &User, password_hash: &str) {
     col_str(buf, password_hash);
     col_opt_str(buf, u.display_name.as_deref());
     col_opt_str(buf, u.bio.as_deref());
-    col_opt_str(buf, u.avatar_url.as_deref());
+    col_opt_str(buf, u.avatar_key.as_deref());
     col_ts(buf, u.created_at);
     end_row(buf);
 }
@@ -671,7 +671,7 @@ fn posts_stage_copy_row(buf: &mut String, p: &Post) {
     col_str(buf, &p.body);
     write!(buf, "{}\t{}\t", p.lat, p.lng).unwrap();
     col_str(buf, &p.h3_r9);
-    col_opt_str(buf, p.image_url.as_deref());
+    col_opt_str(buf, p.image_key.as_deref());
     col_str(buf, p.post_type);
     col_str(buf, p.visibility);
     col_ts(buf, p.pinned_at);
@@ -899,7 +899,7 @@ async fn main() -> anyhow::Result<()> {
     let t = Instant::now();
     copy_table(
         &mut conn,
-        "COPY users (id, username, email, password_hash, display_name, bio, avatar_url, created_at) FROM STDIN WITH (FORMAT text)",
+        "COPY users (id, username, email, password_hash, display_name, bio, avatar_key, created_at) FROM STDIN WITH (FORMAT text)",
         &users,
         |buf, u| users_copy_row(buf, u, &password_hash),
     )
@@ -916,7 +916,7 @@ async fn main() -> anyhow::Result<()> {
             id uuid, user_id uuid, body text,
             lat double precision, lng double precision,
             h3_r9 text,
-            image_url text, post_type text, visibility text,
+            image_key text, post_type text, visibility text,
             pinned_at timestamptz, published_at timestamptz, engagement_at timestamptz
         )",
     )
@@ -925,7 +925,7 @@ async fn main() -> anyhow::Result<()> {
 
     copy_table(
         &mut conn,
-        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, image_url, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
+        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, image_key, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
         &posts,
         posts_stage_copy_row,
     )
@@ -934,11 +934,11 @@ async fn main() -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO posts
              (id, user_id, body, location,
-              h3_r9, image_url, post_type, visibility,
+              h3_r9, image_key, post_type, visibility,
               pinned_at, published_at, engagement_at)
          SELECT id, user_id, body,
                 ST_SetSRID(ST_MakePoint(lng, lat), 4326),
-                h3_r9, image_url, post_type::post_type, visibility::visibility,
+                h3_r9, image_key, post_type::post_type, visibility::visibility,
                 pinned_at, published_at, engagement_at
          FROM posts_stage",
     )

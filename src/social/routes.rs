@@ -62,9 +62,10 @@ async fn incoming_requests(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<FriendRequestView>>, AppError> {
-    Ok(Json(
-        list_incoming_requests(&state.pool, auth.user_id).await?,
-    ))
+    let mut requests = list_incoming_requests(&state.pool, auth.user_id).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    requests.iter_mut().for_each(|r| r.sign_media(secret));
+    Ok(Json(requests))
 }
 
 /// List outgoing (pending) friend requests. Requires bearer token.
@@ -81,9 +82,10 @@ async fn outgoing_requests(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<FriendRequestView>>, AppError> {
-    Ok(Json(
-        list_outgoing_requests(&state.pool, auth.user_id).await?,
-    ))
+    let mut requests = list_outgoing_requests(&state.pool, auth.user_id).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    requests.iter_mut().for_each(|r| r.sign_media(secret));
+    Ok(Json(requests))
 }
 
 /// Accept a pending friend request. Requires bearer token.
@@ -143,7 +145,10 @@ async fn friends_list(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<UserCard>>, AppError> {
-    Ok(Json(list_friends(&state.pool, auth.user_id).await?))
+    let mut friends = list_friends(&state.pool, auth.user_id).await?;
+    let secret = state.config.media_signing_secret.as_bytes();
+    friends.iter_mut().for_each(|f| f.sign_media(secret));
+    Ok(Json(friends))
 }
 
 /// Remove a friend. Requires bearer token.

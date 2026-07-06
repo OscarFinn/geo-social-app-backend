@@ -1,6 +1,6 @@
 use super::super::far_signals::{self, AuthorMarks, PatinaInputs, PulseInputs};
 use super::super::geo::{cell_id_to_u64, lat_lng_to_cells};
-use super::super::models::{DeletedPostSummary, PointStats, Post, PostImage, PostStats};
+use super::super::models::{DeletedPostSummary, PointStats, Post, PostStats};
 use super::super::points_codec::{FarCell, NearPoint};
 use super::{
     MAP_FAR_RADIUS_M, READABLE_RADIUS_M, SOFT_DELETE_DAYS, push_annulus, push_is_friend_col_arr,
@@ -62,22 +62,23 @@ pub async fn get_posts_by_ids(
     Ok(qb.build_query_as().fetch_all(pool).await?)
 }
 
-/// id → image_url for a set of point ids (cluster-leader thumbnails). Same
+/// id → image key for a set of point ids (cluster-leader thumbnails). Same
 /// geofence + visibility guard as `get_posts_by_ids`, so a caller can't harvest
-/// image URLs for posts they can't read; posts with no image are dropped.
+/// image keys for posts they can't read; posts with no image are dropped. Returns
+/// raw `(id, key)` pairs — the caller signs each key into a [`super::super::models::PostImage`].
 pub async fn get_post_images_by_ids(
     pool: &PgPool,
     ids: &[Uuid],
     lat: f64,
     lng: f64,
     caller: Caller,
-) -> Result<Vec<PostImage>, AppError> {
+) -> Result<Vec<(Uuid, String)>, AppError> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    let mut qb = QueryBuilder::new("SELECT p.id, p.image_url FROM posts p WHERE p.id = ANY(");
+    let mut qb = QueryBuilder::new("SELECT p.id, p.image_key FROM posts p WHERE p.id = ANY(");
     qb.push_bind(ids);
-    qb.push(") AND p.image_url IS NOT NULL");
+    qb.push(") AND p.image_key IS NOT NULL");
     push_visibility_filter(&mut qb, caller);
     push_own_or_in_range(&mut qb, caller, lat, lng, READABLE_RADIUS_M);
 
@@ -677,7 +678,7 @@ pub async fn get_my_deleted_posts(
     user_id: Uuid,
 ) -> Result<Vec<DeletedPostSummary>, AppError> {
     sqlx::query_as::<_, DeletedPostSummary>(
-        "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_url AS first_image,
+        "SELECT p.id, LEFT(p.body, 80) AS preview, p.image_key,
                 p.pinned_at, p.deleted_at
          FROM posts p
          WHERE p.user_id = $1

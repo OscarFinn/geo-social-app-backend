@@ -58,8 +58,8 @@ async fn upload_url_returns_presigned_put_for_post(pool: PgPool) {
         "is a signed URL: {upload_url}"
     );
 
-    let public_url = body["public_url"].as_str().unwrap();
-    assert_eq!(public_url, format!("https://media.example.com/{key}"));
+    // No public URL: the bucket is private and reads go through the media Worker instead.
+    assert!(body.get("public_url").is_none());
 }
 
 #[sqlx::test]

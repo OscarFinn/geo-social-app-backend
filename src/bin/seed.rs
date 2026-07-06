@@ -65,50 +65,50 @@ async fn main() -> anyhow::Result<()> {
     //   Brixton       — 3 posts
     //   Greenwich     — 3 posts
 
-    // (author, lat, lng, body, image_url)
-    let posts: &[(Uuid, f64, f64, &str, Option<&str>)] = &[
+    // (author, lat, lng, body, has_image)
+    let posts: &[(Uuid, f64, f64, &str, bool)] = &[
         // Soho
         (
             alice,
             51.5130,
             -0.1310,
             "Great coffee spot in Soho, always busy on weekends",
-            Some("https://picsum.photos/seed/soho1/800/600"),
+            true,
         ),
         (
             bob,
             51.5131,
             -0.1311,
             "Jazz bar just opened here, incredible atmosphere",
-            None,
+            false,
         ),
         (
             carol,
             51.5129,
             -0.1309,
             "Street food market every Thursday lunchtime",
-            Some("https://picsum.photos/seed/soho3/800/600"),
+            true,
         ),
         (
             alice,
             51.5132,
             -0.1308,
             "Best ramen in London, fight me",
-            None,
+            false,
         ),
         (
             dave,
             51.5128,
             -0.1312,
             "New gallery opening this weekend, free entry before 6pm",
-            None,
+            false,
         ),
         (
             eve,
             51.5130,
             -0.1310,
             "Late night bookshop, open till midnight",
-            Some("https://picsum.photos/seed/soho6/800/600"),
+            true,
         ),
         // Covent Garden
         (
@@ -116,35 +116,35 @@ async fn main() -> anyhow::Result<()> {
             51.5120,
             -0.1230,
             "Street performers outside the market today, incredible skill",
-            Some("https://picsum.photos/seed/cg1/800/600"),
+            true,
         ),
         (
             carol,
             51.5118,
             -0.1228,
             "The market is packed but the vibes are good",
-            None,
+            false,
         ),
         (
             alice,
             51.5122,
             -0.1232,
             "Hidden courtyard bar, ask the bartender about the back room",
-            None,
+            false,
         ),
         (
             dave,
             51.5119,
             -0.1225,
             "Just witnessed an impromptu opera performance here",
-            None,
+            false,
         ),
         (
             eve,
             51.5121,
             -0.1234,
             "Flower stall has some stunning arrangements today",
-            Some("https://picsum.photos/seed/cg5/800/600"),
+            true,
         ),
         // Camden
         (
@@ -152,35 +152,35 @@ async fn main() -> anyhow::Result<()> {
             51.5410,
             -0.1430,
             "Camden Market is heaving today, absolutely worth it",
-            Some("https://picsum.photos/seed/cam1/800/600"),
+            true,
         ),
         (
             alice,
             51.5412,
             -0.1428,
             "New street art appeared overnight on the canal bridge",
-            Some("https://picsum.photos/seed/cam2/800/600"),
+            true,
         ),
         (
             bob,
             51.5408,
             -0.1432,
             "Vinyl record haul from the market, absolute gems",
-            None,
+            false,
         ),
         (
             eve,
             51.5411,
             -0.1425,
             "Canal walk at sunset here is genuinely stunning",
-            Some("https://picsum.photos/seed/cam4/800/600"),
+            true,
         ),
         (
             dave,
             51.5409,
             -0.1435,
             "Found a tiny vintage bookshop nobody knows about",
-            None,
+            false,
         ),
         // Shoreditch
         (
@@ -188,35 +188,35 @@ async fn main() -> anyhow::Result<()> {
             51.5240,
             -0.0790,
             "Banksy spotted near Brick Lane, or at least someone very good",
-            Some("https://picsum.photos/seed/sho1/800/600"),
+            true,
         ),
         (
             alice,
             51.5242,
             -0.0788,
             "Pop-up art installation in the old factory building",
-            Some("https://picsum.photos/seed/sho2/800/600"),
+            true,
         ),
         (
             bob,
             51.5238,
             -0.0792,
             "Bagel shop queue around the block but worth every minute",
-            None,
+            false,
         ),
         (
             carol,
             51.5241,
             -0.0785,
             "Coffee prices here are criminal but the roast is incredible",
-            None,
+            false,
         ),
         (
             eve,
             51.5239,
             -0.0794,
             "Spitalfields Market has good stuff on Thursdays",
-            Some("https://picsum.photos/seed/sho5/800/600"),
+            true,
         ),
         // South Bank
         (
@@ -224,28 +224,28 @@ async fn main() -> anyhow::Result<()> {
             51.5060,
             -0.1150,
             "Watching the Thames from Tate Modern steps, perfect afternoon",
-            Some("https://picsum.photos/seed/sb1/800/600"),
+            true,
         ),
         (
             alice,
             51.5058,
             -0.1148,
             "Skate park under the bridge is always active",
-            None,
+            false,
         ),
         (
             bob,
             51.5062,
             -0.1152,
             "Book market under Waterloo Bridge, actual hidden gem",
-            None,
+            false,
         ),
         (
             carol,
             51.5059,
             -0.1145,
             "Street food festival this weekend, loads of good options",
-            Some("https://picsum.photos/seed/sb4/800/600"),
+            true,
         ),
         // Canary Wharf
         (
@@ -253,28 +253,28 @@ async fn main() -> anyhow::Result<()> {
             51.5040,
             0.0200,
             "Rooftop bar with views over the docks is something else",
-            Some("https://picsum.photos/seed/cw1/800/600"),
+            true,
         ),
         (
             dave,
             51.5038,
             0.0202,
             "The underground shopping labyrinth takes weeks to learn",
-            None,
+            false,
         ),
         (
             alice,
             51.5042,
             0.0198,
             "Lunchtime food trucks decent if you get there early",
-            None,
+            false,
         ),
         (
             bob,
             51.5039,
             0.0205,
             "Winter lights installation is back, worth the trip",
-            Some("https://picsum.photos/seed/cw4/800/600"),
+            true,
         ),
         // Westminster
         (
@@ -282,28 +282,28 @@ async fn main() -> anyhow::Result<()> {
             51.5000,
             -0.1270,
             "Parliament Square at 6am is genuinely peaceful",
-            Some("https://picsum.photos/seed/wm1/800/600"),
+            true,
         ),
         (
             eve,
             51.4998,
             -0.1268,
             "St James Park always underrated, the ducks are elite",
-            Some("https://picsum.photos/seed/wm2/800/600"),
+            true,
         ),
         (
             carol,
             51.5002,
             -0.1272,
             "Guard changing ceremony crowd control is absolute chaos today",
-            None,
+            false,
         ),
         (
             bob,
             51.4999,
             -0.1265,
             "Churchill statue was wearing a traffic cone this morning",
-            None,
+            false,
         ),
         // Hackney
         (
@@ -311,28 +311,28 @@ async fn main() -> anyhow::Result<()> {
             51.5450,
             -0.0570,
             "Victoria Park farmers market, best sourdough in London",
-            Some("https://picsum.photos/seed/hk1/800/600"),
+            true,
         ),
         (
             bob,
             51.5448,
             -0.0568,
             "Clissold Park cafe needs to be talked about more",
-            None,
+            false,
         ),
         (
             carol,
             51.5452,
             -0.0572,
             "Hackney Wick warehouses have some incredible studios open today",
-            Some("https://picsum.photos/seed/hk3/800/600"),
+            true,
         ),
         (
             dave,
             51.5449,
             -0.0565,
             "Broadway Market Saturday morning is worth every crowd",
-            None,
+            false,
         ),
         // Brixton
         (
@@ -340,21 +340,21 @@ async fn main() -> anyhow::Result<()> {
             51.4620,
             -0.1150,
             "Brixton Village for lunch, absolutely packed but worth it",
-            Some("https://picsum.photos/seed/bx1/800/600"),
+            true,
         ),
         (
             alice,
             51.4618,
             -0.1148,
             "The market has the best jerk chicken in London, not up for debate",
-            None,
+            false,
         ),
         (
             bob,
             51.4622,
             -0.1152,
             "Pop Brixton doing good things as always",
-            Some("https://picsum.photos/seed/bx3/800/600"),
+            true,
         ),
         // Greenwich
         (
@@ -362,42 +362,39 @@ async fn main() -> anyhow::Result<()> {
             51.4810,
             0.0070,
             "Greenwich market on a Sunday is everything",
-            Some("https://picsum.photos/seed/gr1/800/600"),
+            true,
         ),
         (
             dave,
             51.4808,
             0.0068,
             "Standing on the meridian line like every tourist ever",
-            None,
+            false,
         ),
         (
             alice,
             51.4812,
             0.0072,
             "Views from the Observatory over London at dusk",
-            Some("https://picsum.photos/seed/gr3/800/600"),
+            true,
         ),
     ];
 
     println!("Seeding {} posts...", posts.len());
     let mut post_ids: Vec<Uuid> = Vec::new();
-    for (user_id, lat, lng, body, image_url) in posts {
+    for (user_id, lat, lng, body, has_image) in posts {
         let r9 = backend::posts::geo::h3_cells(*lat, *lng)?;
         let wkt = format!("POINT({lng} {lat})");
-        let post_type = if image_url.is_some() {
-            "camera"
-        } else {
-            "text_only"
-        };
+        let image_key = has_image.then(|| format!("posts/{}.webp", Uuid::new_v4()));
+        let post_type = if *has_image { "camera" } else { "text_only" };
         let post_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO posts (user_id, body, location, h3_r9, image_url, post_type, visibility, published_at)
+            "INSERT INTO posts (user_id, body, location, h3_r9, image_key, post_type, visibility, published_at)
              VALUES ($1, $2, ST_GeomFromText($3, 4326), $4, $5, $6::post_type, 'public', now())
              RETURNING id",
         )
         .bind(user_id).bind(body).bind(&wkt)
         .bind(&r9)
-        .bind(image_url).bind(post_type)
+        .bind(&image_key).bind(post_type)
         .fetch_one(&pool)
         .await?;
         post_ids.push(post_id);
