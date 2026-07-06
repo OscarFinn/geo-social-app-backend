@@ -76,8 +76,14 @@ mod tests {
     #[test]
     fn rejects_foreign_urls() {
         // An externally-hosted avatar must never resolve to a key we'd delete.
-        assert_eq!(object_key_from_url(BASE, "https://evil.example.net/posts/a.webp"), None);
-        assert_eq!(object_key_from_url(BASE, "https://cdn.example.com/a.jpg"), None);
+        assert_eq!(
+            object_key_from_url(BASE, "https://evil.example.net/posts/a.webp"),
+            None
+        );
+        assert_eq!(
+            object_key_from_url(BASE, "https://cdn.example.com/a.jpg"),
+            None
+        );
     }
 
     #[test]
@@ -92,6 +98,9 @@ mod tests {
     #[test]
     fn rejects_base_with_no_key() {
         assert_eq!(object_key_from_url(BASE, "https://media.example.com"), None);
-        assert_eq!(object_key_from_url(BASE, "https://media.example.com/"), None);
+        assert_eq!(
+            object_key_from_url(BASE, "https://media.example.com/"),
+            None
+        );
     }
 }

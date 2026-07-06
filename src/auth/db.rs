@@ -1,7 +1,7 @@
 // TODO: switch sqlx::query() to sqlx::query!() macros once offline mode is configured
+use crate::error::AppError;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
-use crate::error::AppError;
 
 #[derive(Debug)]
 pub struct UserRow {

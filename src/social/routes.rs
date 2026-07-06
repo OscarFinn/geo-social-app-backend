@@ -1,16 +1,3 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Json,
-};
-use uuid::Uuid;
-use utoipa_axum::{router::OpenApiRouter, routes};
-use crate::{
-    auth::middleware::AuthUser,
-    error::AppError,
-    state::AppState,
-    users::models::UserCard,
-};
 use super::{
     db::{
         accept_friend_request, delete_friend_request, list_friends, list_incoming_requests,
@@ -18,6 +5,16 @@ use super::{
     },
     models::{FriendRequestBody, FriendRequestResult, FriendRequestView},
 };
+use crate::{
+    auth::middleware::AuthUser, error::AppError, state::AppState, users::models::UserCard,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -65,7 +62,9 @@ async fn incoming_requests(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<FriendRequestView>>, AppError> {
-    Ok(Json(list_incoming_requests(&state.pool, auth.user_id).await?))
+    Ok(Json(
+        list_incoming_requests(&state.pool, auth.user_id).await?,
+    ))
 }
 
 /// List outgoing (pending) friend requests. Requires bearer token.
@@ -82,7 +81,9 @@ async fn outgoing_requests(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<FriendRequestView>>, AppError> {
-    Ok(Json(list_outgoing_requests(&state.pool, auth.user_id).await?))
+    Ok(Json(
+        list_outgoing_requests(&state.pool, auth.user_id).await?,
+    ))
 }
 
 /// Accept a pending friend request. Requires bearer token.

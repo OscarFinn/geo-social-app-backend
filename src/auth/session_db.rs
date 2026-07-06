@@ -186,7 +186,7 @@ async fn child_is_live(
     Ok(spent_at.is_none()
         && revoked_at.is_none()
         && expires_at > now
-        && !cap.is_some_and(|c| c <= now))
+        && cap.is_none_or(|c| c > now))
 }
 
 /// Idle window for a rotated token, inferred from cap presence: persistent
@@ -329,12 +329,14 @@ mod tests {
 
         assert_eq!(row.get::<Uuid, _>("session_id"), session_id);
         assert_eq!(row.get::<Uuid, _>("user_id"), user_id);
-        assert!(row
-            .get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
-            .is_none());
-        assert!(row
-            .get::<Option<chrono::DateTime<Utc>>, _>("revoked_at")
-            .is_none());
+        assert!(
+            row.get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
+                .is_none()
+        );
+        assert!(
+            row.get::<Option<chrono::DateTime<Utc>>, _>("revoked_at")
+                .is_none()
+        );
     }
 
     #[sqlx::test]
@@ -355,23 +357,24 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert!(old
-            .get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
-            .is_some());
+        assert!(
+            old.get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
+                .is_some()
+        );
 
-        let new = sqlx::query(
-            "SELECT spent_at, revoked_at FROM sessions WHERE token_hash = $1",
-        )
-        .bind(&hash_b)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(new
-            .get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
-            .is_none());
-        assert!(new
-            .get::<Option<chrono::DateTime<Utc>>, _>("revoked_at")
-            .is_none());
+        let new = sqlx::query("SELECT spent_at, revoked_at FROM sessions WHERE token_hash = $1")
+            .bind(&hash_b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            new.get::<Option<chrono::DateTime<Utc>>, _>("spent_at")
+                .is_none()
+        );
+        assert!(
+            new.get::<Option<chrono::DateTime<Utc>>, _>("revoked_at")
+                .is_none()
+        );
     }
 
     #[sqlx::test]
@@ -443,11 +446,13 @@ mod tests {
         rotate_session(&pool, &hash_a, &hash_b).await.unwrap(); // A → B, B live
 
         // Push A's spend time outside the grace window.
-        sqlx::query("UPDATE sessions SET spent_at = now() - interval '1 hour' WHERE token_hash = $1")
-            .bind(&hash_a)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE sessions SET spent_at = now() - interval '1 hour' WHERE token_hash = $1",
+        )
+        .bind(&hash_a)
+        .execute(&pool)
+        .await
+        .unwrap();
 
         // B is still live, but the grace window has elapsed — treat as theft.
         let err = rotate_session(&pool, &hash_a, &hash_c).await.unwrap_err();
@@ -474,7 +479,9 @@ mod tests {
         .await
         .unwrap();
 
-        let err = rotate_session(&pool, &hash, &fresh_hash()).await.unwrap_err();
+        let err = rotate_session(&pool, &hash, &fresh_hash())
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized));
     }
 
@@ -488,7 +495,9 @@ mod tests {
             .unwrap();
         revoke_session(&pool, &hash).await.unwrap();
 
-        let err = rotate_session(&pool, &hash, &fresh_hash()).await.unwrap_err();
+        let err = rotate_session(&pool, &hash, &fresh_hash())
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized));
     }
 
@@ -509,7 +518,9 @@ mod tests {
         .await
         .unwrap();
 
-        let err = rotate_session(&pool, &hash, &fresh_hash()).await.unwrap_err();
+        let err = rotate_session(&pool, &hash, &fresh_hash())
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Unauthorized));
     }
 

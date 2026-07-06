@@ -1,20 +1,20 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    Json,
+use super::{
+    db::{delete_comment, get_comments_for_post, insert_comment},
+    models::{Comment, CreateCommentRequest},
 };
-use uuid::Uuid;
-use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::middleware::{AuthUser, Caller},
     common::IdResponse,
     error::AppError,
     state::AppState,
 };
-use super::{
-    db::{delete_comment, get_comments_for_post, insert_comment},
-    models::{Comment, CreateCommentRequest},
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
 };
+use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -67,7 +67,9 @@ async fn create_comment(
         return Err(AppError::BadRequest("body cannot be empty".into()));
     }
     if body.body.chars().count() > 500 {
-        return Err(AppError::BadRequest("body cannot exceed 500 characters".into()));
+        return Err(AppError::BadRequest(
+            "body cannot exceed 500 characters".into(),
+        ));
     }
     let comment_id = insert_comment(&state.pool, post_id, auth.user_id, &body.body).await?;
     Ok(Json(IdResponse { id: comment_id }))

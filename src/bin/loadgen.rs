@@ -577,6 +577,7 @@ fn generate_friendships(
 // Append a pending request i→j, unless they are the same user, already friends (either
 // direction), or a request already exists for the pair (either direction — a reverse request
 // would auto-accept in the app, so we never emit both).
+#[allow(clippy::too_many_arguments)]
 fn push_request(
     rng: &mut StdRng,
     now: DateTime<Utc>,
@@ -926,7 +927,7 @@ async fn main() -> anyhow::Result<()> {
         &mut conn,
         "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, image_url, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
         &posts,
-        |buf, p| posts_stage_copy_row(buf, p),
+        posts_stage_copy_row,
     )
     .await?;
 
@@ -954,7 +955,7 @@ async fn main() -> anyhow::Result<()> {
         &mut conn,
         "COPY votes (user_id, post_id, direction, created_at) FROM STDIN WITH (FORMAT text)",
         &votes,
-        |buf, v| votes_copy_row(buf, v),
+        votes_copy_row,
     )
     .await?;
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());
@@ -967,7 +968,7 @@ async fn main() -> anyhow::Result<()> {
         &mut conn,
         "COPY comments (id, post_id, user_id, body, created_at) FROM STDIN WITH (FORMAT text)",
         &comments,
-        |buf, c| comments_copy_row(buf, c),
+        comments_copy_row,
     )
     .await?;
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());
@@ -980,7 +981,7 @@ async fn main() -> anyhow::Result<()> {
         &mut conn,
         "COPY friendships (user_id, friend_id, created_at) FROM STDIN WITH (FORMAT text)",
         &friendships,
-        |buf, f| friendships_copy_row(buf, f),
+        friendships_copy_row,
     )
     .await?;
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());
@@ -993,7 +994,7 @@ async fn main() -> anyhow::Result<()> {
         &mut conn,
         "COPY friend_requests (id, requester_id, addressee_id, created_at) FROM STDIN WITH (FORMAT text)",
         &friend_requests,
-        |buf, r| friend_requests_copy_row(buf, r),
+        friend_requests_copy_row,
     )
     .await?;
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());

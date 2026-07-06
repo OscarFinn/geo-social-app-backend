@@ -1,9 +1,9 @@
+use crate::{auth::jwt::decode_token, error::AppError, state::AppState};
 use axum::{
     extract::FromRequestParts,
-    http::{request::Parts, HeaderMap},
+    http::{HeaderMap, request::Parts},
 };
 use uuid::Uuid;
-use crate::{error::AppError, auth::jwt::decode_token, state::AppState};
 
 /// A request that must be authenticated. Rejects with 401 if there is no valid bearer token.
 pub struct AuthUser {
@@ -41,7 +41,9 @@ impl FromRequestParts<AppState> for AuthUser {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
         let token = extract_bearer_token(&parts.headers)?;
         let claims = decode_token(token, &state.config.jwt_secret)?;
-        Ok(AuthUser { user_id: claims.sub })
+        Ok(AuthUser {
+            user_id: claims.sub,
+        })
     }
 }
 
@@ -74,9 +76,7 @@ fn extract_bearer_token(headers: &HeaderMap) -> Result<&str, AppError> {
         .to_str()
         .map_err(|_| AppError::Unauthorized)?;
 
-    header
-        .strip_prefix("Bearer ")
-        .ok_or(AppError::Unauthorized)
+    header.strip_prefix("Bearer ").ok_or(AppError::Unauthorized)
 }
 
 #[cfg(test)]
@@ -105,7 +105,8 @@ mod tests {
     fn valid_bearer_token_is_user() {
         let id = Uuid::new_v4();
         let token = encode_token(id, SECRET).unwrap();
-        let caller = resolve_caller(&headers_with(Some(&format!("Bearer {token}"))), SECRET).unwrap();
+        let caller =
+            resolve_caller(&headers_with(Some(&format!("Bearer {token}"))), SECRET).unwrap();
         assert_eq!(caller, Caller::User(id));
     }
 
@@ -118,7 +119,8 @@ mod tests {
     #[test]
     fn token_signed_with_other_secret_is_rejected() {
         let token = encode_token(Uuid::new_v4(), "a-different-secret").unwrap();
-        let err = resolve_caller(&headers_with(Some(&format!("Bearer {token}"))), SECRET).unwrap_err();
+        let err =
+            resolve_caller(&headers_with(Some(&format!("Bearer {token}"))), SECRET).unwrap_err();
         assert!(matches!(err, AppError::Unauthorized));
     }
 

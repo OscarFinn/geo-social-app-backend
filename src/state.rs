@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use crate::config::Config;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use sqlx::PgPool;
-use crate::config::Config;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct AppState {

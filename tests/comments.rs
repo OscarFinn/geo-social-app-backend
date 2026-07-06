@@ -23,7 +23,10 @@ async fn add_comment(app: &axum::Router, post_id: &str, token: &str, body: &str)
         ))
         .await
         .unwrap();
-    response_json(resp).await["id"].as_str().unwrap().to_string()
+    response_json(resp).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 // ── List comments ─────────────────────────────────────────────────────────────
@@ -168,7 +171,10 @@ async fn delete_comment_requires_auth(pool: PgPool) {
     let post_id = create_post(&app, &token, LONDON_LAT, LONDON_LNG).await;
     let comment_id = add_comment(&app, &post_id, &token, "hi").await;
     let resp = app
-        .oneshot(authed_delete(&format!("/comments/{comment_id}"), "bad-token"))
+        .oneshot(authed_delete(
+            &format!("/comments/{comment_id}"),
+            "bad-token",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
