@@ -1,0 +1,40 @@
+{
+  "endpoint": "/map/delta",
+  "farCells": [
+    {
+      "cellId": "89283082803ffff",
+      "friendIds": [],
+      "patina": 100,
+      "pulse": 100
+    }
+  ],
+  "header": {
+    "baseLat": 51.5074,
+    "baseLng": -0.1278,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 4295798.764827227
+  },
+  "nearPoints": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "isFriend": true,
+      "isOwn": false,
+      "lat": 51.50840002318222,
+      "lng": -0.1278,
+      "postType": "camera",
+      "publishedAtUnix": 1767268800,
+      "score": 0,
+      "visibility": "public"
+    }
+  ],
+  "pointStats": null,
+  "removedCells": [
+    "89283082807ffff"
+  ],
+  "removedPoints": [
+    "00000000-0000-0000-0000-000000000002",
+    "00000000-0000-0000-0000-000000000003"
+  ],
+  "version": 5
+}

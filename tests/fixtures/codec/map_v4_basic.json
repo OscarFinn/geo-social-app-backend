@@ -1,0 +1,76 @@
+{
+  "endpoint": "/map",
+  "farCells": [
+    {
+      "cellId": "89283082803ffff",
+      "friendIds": [
+        "00000000-0000-0000-0000-00000000000a"
+      ],
+      "patina": 10,
+      "pulse": 128
+    },
+    {
+      "cellId": "89283082807ffff",
+      "friendIds": [
+        "00000000-0000-0000-0000-00000000000b",
+        "00000000-0000-0000-0000-00000000000c"
+      ],
+      "patina": 0,
+      "pulse": 255
+    },
+    {
+      "cellId": "8928308280bffff",
+      "friendIds": [
+        "00000000-0000-0000-0000-00000000000d"
+      ],
+      "patina": 255,
+      "pulse": 0
+    }
+  ],
+  "header": {
+    "baseLat": -33.8688,
+    "baseLng": 151.2093,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 5730707.339845705
+  },
+  "nearPoints": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "isFriend": true,
+      "isOwn": false,
+      "lat": -33.86779997681778,
+      "lng": 151.21030005106877,
+      "postType": "camera",
+      "publishedAtUnix": 1767268700,
+      "score": 10,
+      "visibility": "public"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "isFriend": false,
+      "isOwn": true,
+      "lat": -33.87080004636445,
+      "lng": 151.21030005106877,
+      "postType": "album",
+      "publishedAtUnix": 1767268600,
+      "score": -5,
+      "visibility": "friends"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "isFriend": true,
+      "isOwn": true,
+      "lat": -33.8688,
+      "lng": 151.20630002129224,
+      "postType": "text_only",
+      "publishedAtUnix": 1767268500,
+      "score": 0,
+      "visibility": "private"
+    }
+  ],
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 4
+}

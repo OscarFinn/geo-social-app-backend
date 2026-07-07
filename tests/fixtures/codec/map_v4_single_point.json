@@ -1,0 +1,35 @@
+{
+  "endpoint": "/map",
+  "farCells": [
+    {
+      "cellId": "89283082803ffff",
+      "friendIds": [],
+      "patina": 20,
+      "pulse": 10
+    }
+  ],
+  "header": {
+    "baseLat": 51.5074,
+    "baseLng": -0.1278,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 4295798.764827227
+  },
+  "nearPoints": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "isFriend": false,
+      "isOwn": false,
+      "lat": 51.50840002318222,
+      "lng": -0.12679995315535392,
+      "postType": "camera",
+      "publishedAtUnix": 1767268750,
+      "score": 5,
+      "visibility": "public"
+    }
+  ],
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 4
+}

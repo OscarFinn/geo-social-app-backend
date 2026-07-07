@@ -1,0 +1,27 @@
+{
+  "endpoint": "/map/stats",
+  "farCells": [
+    {
+      "cellId": "89283082803ffff",
+      "friendIds": [],
+      "patina": 0,
+      "pulse": 255
+    }
+  ],
+  "header": {
+    "baseTime": 1767268800
+  },
+  "nearPoints": null,
+  "pointStats": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "score": 5
+    }
+  ],
+  "removedCells": [
+    "8928308280bffff",
+    "8928308280fffff"
+  ],
+  "removedPoints": null,
+  "version": 6
+}

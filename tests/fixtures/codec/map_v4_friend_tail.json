@@ -1,0 +1,47 @@
+{
+  "endpoint": "/map",
+  "farCells": [
+    {
+      "cellId": "89283082803ffff",
+      "friendIds": [],
+      "patina": 0,
+      "pulse": 0
+    },
+    {
+      "cellId": "89283082807ffff",
+      "friendIds": [
+        "00000000-0000-0000-0000-000000000014",
+        "00000000-0000-0000-0000-000000000015",
+        "00000000-0000-0000-0000-000000000016"
+      ],
+      "patina": 0,
+      "pulse": 0
+    },
+    {
+      "cellId": "8928308280bffff",
+      "friendIds": [
+        "00000000-0000-0000-0000-000000000017"
+      ],
+      "patina": 0,
+      "pulse": 0
+    },
+    {
+      "cellId": "8928308280fffff",
+      "friendIds": [],
+      "patina": 0,
+      "pulse": 0
+    }
+  ],
+  "header": {
+    "baseLat": 51.5074,
+    "baseLng": -0.1278,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 4295798.764827227
+  },
+  "nearPoints": [],
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 4
+}

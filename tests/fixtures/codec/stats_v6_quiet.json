@@ -1,0 +1,12 @@
+{
+  "endpoint": "/map/stats",
+  "farCells": null,
+  "header": {
+    "baseTime": 1767268800
+  },
+  "nearPoints": null,
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 6
+}

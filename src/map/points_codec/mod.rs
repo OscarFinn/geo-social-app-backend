@@ -1,4 +1,5 @@
 //! Binary encoding for the `/map`, `/map/delta`, and `/map/stats` payloads.
+pub mod golden;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;

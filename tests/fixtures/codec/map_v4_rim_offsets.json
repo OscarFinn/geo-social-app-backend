@@ -1,0 +1,61 @@
+{
+  "endpoint": "/map",
+  "farCells": [],
+  "header": {
+    "baseLat": 51.5074,
+    "baseLng": -0.1278,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 4295798.764827227
+  },
+  "nearPoints": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "isFriend": false,
+      "isOwn": false,
+      "lat": 51.511899959431105,
+      "lng": -0.123300021984671,
+      "postType": "camera",
+      "publishedAtUnix": 1767268800,
+      "score": 0,
+      "visibility": "public"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "isFriend": false,
+      "isOwn": false,
+      "lat": 51.511899959431105,
+      "lng": -0.132299978015329,
+      "postType": "camera",
+      "publishedAtUnix": 1767268800,
+      "score": 0,
+      "visibility": "public"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "isFriend": false,
+      "isOwn": false,
+      "lat": 51.50290004056889,
+      "lng": -0.123300021984671,
+      "postType": "camera",
+      "publishedAtUnix": 1767268800,
+      "score": 0,
+      "visibility": "public"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000004",
+      "isFriend": false,
+      "isOwn": false,
+      "lat": 51.50290004056889,
+      "lng": -0.132299978015329,
+      "postType": "camera",
+      "publishedAtUnix": 1767268800,
+      "score": 0,
+      "visibility": "public"
+    }
+  ],
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 4
+}

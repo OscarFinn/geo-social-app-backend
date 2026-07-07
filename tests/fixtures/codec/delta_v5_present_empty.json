@@ -1,0 +1,16 @@
+{
+  "endpoint": "/map/delta",
+  "farCells": null,
+  "header": {
+    "baseLat": 51.5074,
+    "baseLng": -0.1278,
+    "baseTime": 1767268800,
+    "latScale": 6901840.0,
+    "lngScale": 4295798.764827227
+  },
+  "nearPoints": [],
+  "pointStats": null,
+  "removedCells": null,
+  "removedPoints": [],
+  "version": 5
+}

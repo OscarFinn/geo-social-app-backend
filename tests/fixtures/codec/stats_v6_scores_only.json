@@ -1,0 +1,21 @@
+{
+  "endpoint": "/map/stats",
+  "farCells": null,
+  "header": {
+    "baseTime": 1767268800
+  },
+  "nearPoints": null,
+  "pointStats": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "score": 42
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "score": -10
+    }
+  ],
+  "removedCells": null,
+  "removedPoints": null,
+  "version": 6
+}
