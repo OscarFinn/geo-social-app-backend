@@ -1,3 +1,4 @@
+use super::MapPhaseTimings;
 use super::db::{
     MAP_FAR_RADIUS_M, get_map_far, get_map_far_delta, get_map_near, get_map_near_delta,
     get_map_stats,
@@ -18,7 +19,13 @@ use axum::{
     http::header,
     response::IntoResponse,
 };
+use std::time::Instant;
 use utoipa_axum::{router::OpenApiRouter, routes};
+
+/// Milliseconds elapsed since `start`, as a fractional value for `Server-Timing`.
+fn elapsed_ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -68,8 +75,11 @@ async fn map(
     // One friend prefetch shared across both layers — get_map_near and get_map_far each take the
     // id list instead of re-deriving it from the caller. Filtering is parked: the near query and
     // far aggregation are always unfiltered.
+    let t = Instant::now();
     let friends = fetch_friend_ids(&state.pool, caller).await?;
+    let friends_ms = elapsed_ms(t);
 
+    let t = Instant::now();
     let (mut near, snapshot_at) = get_map_near(
         &state.pool,
         params.lat,
@@ -80,7 +90,9 @@ async fn map(
         &friends,
     )
     .await?;
+    let near_ms = elapsed_ms(t);
 
+    let mut far_ms = None;
     let far = if inner == 0.0 {
         let far_cell_strs = lat_lng_to_cells(
             params.lat,
@@ -89,7 +101,9 @@ async fn map(
             MAP_FAR_RADIUS_M,
         )?;
 
+        let t = Instant::now();
         let by_cell = get_map_far(&state.pool, &far_cell_strs, &friends).await?;
+        far_ms = Some(elapsed_ms(t));
         let cells = by_cell
             .into_iter()
             .map(|(cell, agg)| {
@@ -107,7 +121,13 @@ async fn map(
     };
 
     let bytes = encode_map(params.lat, params.lng, snapshot_at, &mut near, far);
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+    let mut res = ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response();
+    res.extensions_mut().insert(MapPhaseTimings {
+        friends_ms,
+        near_ms,
+        far_ms,
+    });
+    Ok(res)
 }
 
 /// Unified map-state delta: near-point and far-cell changes since the client's last snapshot,
@@ -148,8 +168,11 @@ async fn map_delta(
     }
 
     // One friend prefetch shared by both layers.
+    let t = Instant::now();
     let friends = fetch_friend_ids(&state.pool, caller).await?;
+    let friends_ms = elapsed_ms(t);
 
+    let t = Instant::now();
     let (mut upserts, mut removed, snapshot_at) = get_map_near_delta(
         &state.pool,
         params.lat,
@@ -163,9 +186,12 @@ async fn map_delta(
         &friends,
     )
     .await?;
+    let near_ms = elapsed_ms(t);
 
     // Far reconciliation rides the first (inner == 0) call only.
+    let mut far_ms = None;
     let (far, removed_cells) = if inner == 0.0 {
+        let t = Instant::now();
         let (cells, removed_cells) = get_map_far_delta(
             &state.pool,
             params.lat,
@@ -176,6 +202,7 @@ async fn map_delta(
             &friends,
         )
         .await?;
+        far_ms = Some(elapsed_ms(t));
         (Some(cells), Some(removed_cells))
     } else {
         (None, None)
@@ -190,7 +217,13 @@ async fn map_delta(
         far,
         removed_cells,
     );
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+    let mut res = ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response();
+    res.extensions_mut().insert(MapPhaseTimings {
+        friends_ms,
+        near_ms,
+        far_ms,
+    });
+    Ok(res)
 }
 
 /// Unified map-state value-update poll: near score changes plus far pulse/patina/friend

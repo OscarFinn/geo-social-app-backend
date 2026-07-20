@@ -22,7 +22,9 @@ use axum::{
     response::Response,
     routing::get,
 };
+use map::MapPhaseTimings;
 use state::AppState;
+use std::fmt::Write as _;
 use std::time::Instant;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
@@ -71,12 +73,16 @@ pub fn build_app(state: AppState) -> Router {
         .layer(middleware::from_fn(server_timing))
 }
 
-/// Stamp `/map` responses with `Server-Timing: total;dur=<ms>` — the wall-clock
-/// time the server held the request, from arrival through to the fully-compressed
-/// response. Sits outside `CompressionLayer` so gzip time is counted as server
-/// work rather than leaking into the client's transfer estimate. The client pairs
-/// this with its own observed round-trip and a `/health` baseline to tell a slow
-/// server apart from a slow network, and sizes its map bands accordingly.
+/// Stamp `/map` responses with a `Server-Timing` header. `total;dur=<ms>` is the
+/// wall-clock time the server held the request, from arrival through to the
+/// fully-compressed response — this layer sits outside `CompressionLayer` so gzip
+/// counts as server work rather than leaking into the client's transfer estimate.
+///
+/// When a handler attaches [`MapPhaseTimings`] it also emits the per-phase split
+/// ahead of `total`: `friends` (friend prefetch) and `near` (near-disc query) on
+/// every call, plus `far` (far-grid aggregation) on the initial `inner == 0` call
+/// that carries the far layer. The client bands off `near` — the cost that repeats
+/// on each expansion — and treats `far` as the one-time tax the first call pays.
 ///
 /// Only the `/map` family emits it. Those timings are meant to be client-visible
 /// and branch on nothing secret; withholding it elsewhere avoids handing a clean,
@@ -90,7 +96,19 @@ async fn server_timing(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     if emit {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
-        if let Ok(value) = format!("total;dur={ms:.1}").parse() {
+        let mut header = String::new();
+        if let Some(t) = res.extensions().get::<MapPhaseTimings>().copied() {
+            let _ = write!(
+                header,
+                "friends;dur={:.1}, near;dur={:.1}, ",
+                t.friends_ms, t.near_ms
+            );
+            if let Some(far_ms) = t.far_ms {
+                let _ = write!(header, "far;dur={far_ms:.1}, ");
+            }
+        }
+        let _ = write!(header, "total;dur={ms:.1}");
+        if let Ok(value) = header.parse() {
             res.headers_mut().insert("server-timing", value);
         }
     }
