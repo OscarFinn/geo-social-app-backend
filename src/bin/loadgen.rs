@@ -6,7 +6,6 @@
 // READABLE_RADIUS_M in src/posts/db.rs. If the readable radius shrinks, shrink
 // sigma here too so 500m queries still return non-empty result sets.
 
-use argon2::{Argon2, PasswordHasher};
 use chrono::{DateTime, Duration, Utc};
 use rand::prelude::*;
 use rand_distr::Normal;
@@ -16,6 +15,13 @@ use uuid::Uuid;
 use std::collections::HashSet;
 use std::fmt::Write as FmtWrite;
 use std::time::Instant;
+
+#[path = "shared/mod.rs"]
+mod seed_common;
+use seed_common::{
+    col_opt_str, col_opt_ts, col_str, col_ts, copy_posts_via_stage, copy_table, end_row,
+    hash_seed_password,
+};
 
 // ── Spatial jitter ────────────────────────────────────────────────────────────
 // σ in metres. Keep this in the ballpark of READABLE_RADIUS_M (src/posts/db.rs).
@@ -44,6 +50,8 @@ const ANCHORS: &[(&str, f64, f64)] = &[
     ("Putney", 51.4614, -0.2161),
     ("Dalston", 51.5466, -0.0757),
     ("Vauxhall", 51.4855, -0.1228),
+    ("Sim", 51.5074, -0.1278),
+    ("Sahara", 23.0000, 13.0000),
 ];
 
 // ── Uniform-density corridor (movement-delta benchmarking) ─────────────────────
@@ -150,47 +158,6 @@ fn skewed_count<R: Rng>(rng: &mut R, mean: f64, cap: usize) -> usize {
     }
 
     n
-}
-
-// ── COPY text helpers ─────────────────────────────────────────────────────────
-fn col_str(buf: &mut String, val: &str) {
-    // Escape backslash and tab in COPY text format so we never corrupt a row.
-    let escaped = val
-        .replace('\\', "\\\\")
-        .replace('\t', "\\t")
-        .replace('\n', "\\n");
-    buf.push_str(&escaped);
-    buf.push('\t');
-}
-
-fn col_null(buf: &mut String) {
-    buf.push_str("\\N\t");
-}
-
-fn col_opt_str(buf: &mut String, val: Option<&str>) {
-    match val {
-        Some(v) => col_str(buf, v),
-        None => col_null(buf),
-    }
-}
-
-fn col_ts(buf: &mut String, ts: DateTime<Utc>) {
-    write!(buf, "{}\t", ts.format("%Y-%m-%d %H:%M:%S%.6f+00")).unwrap();
-}
-
-fn col_opt_ts(buf: &mut String, ts: Option<DateTime<Utc>>) {
-    match ts {
-        Some(t) => col_ts(buf, t),
-        None => col_null(buf),
-    }
-}
-
-fn end_row(buf: &mut String) {
-    // Replace the trailing tab with a newline to terminate the row.
-    if buf.ends_with('\t') {
-        buf.pop();
-    }
-    buf.push('\n');
 }
 
 // ── In-memory row types ───────────────────────────────────────────────────────
@@ -730,36 +697,6 @@ fn friend_requests_copy_row(buf: &mut String, r: &FriendRequest) {
     end_row(buf);
 }
 
-// ── COPY sender ──────────────────────────────────────────────────────────────
-// Serialises rows into a text buffer, flushing every CHUNK_ROWS rows.
-const CHUNK_ROWS: usize = 10_000;
-
-async fn copy_table<T, F>(
-    conn: &mut sqlx::PgConnection,
-    stmt: &str,
-    rows: &[T],
-    row_fn: F,
-) -> anyhow::Result<()>
-where
-    F: Fn(&mut String, &T),
-{
-    let mut copy = conn.copy_in_raw(stmt).await?;
-
-    let mut buf = String::with_capacity(CHUNK_ROWS * 128);
-    for (i, row) in rows.iter().enumerate() {
-        row_fn(&mut buf, row);
-        if (i + 1) % CHUNK_ROWS == 0 {
-            copy.send(buf.as_bytes()).await?;
-            buf.clear();
-        }
-    }
-    if !buf.is_empty() {
-        copy.send(buf.as_bytes()).await?;
-    }
-    copy.finish().await?;
-    Ok(())
-}
-
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 #[tokio::main]
@@ -848,18 +785,11 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // ── Single Argon2 hash ───────────────────────────────────────────────────
-    // One hash shared by all users. Hashing per-user would take minutes.
-    // Salt is derived from the seed (via a separate RNG so it doesn't affect
-    // the main generation sequence) — same seed → same hash every run.
+    // One hash shared by all users, reproducible per seed (see `hash_seed_password`).
     print!("Hashing password... ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let hash_start = Instant::now();
-    let mut salt_bytes = [0u8; 16];
-    StdRng::seed_from_u64(cfg.seed).fill_bytes(&mut salt_bytes);
-    let password_hash = Argon2::default()
-        .hash_password_with_salt(b"password123", &salt_bytes)
-        .expect("argon2 hash failed")
-        .to_string();
+    let password_hash = hash_seed_password(cfg.seed);
     println!("done ({:.1}s)", hash_start.elapsed().as_secs_f32());
 
     // ── Generate in memory ───────────────────────────────────────────────────
@@ -929,39 +859,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let t = Instant::now();
 
-    sqlx::query(
-        "CREATE TEMP TABLE posts_stage (
-            id uuid, user_id uuid, body text,
-            lat double precision, lng double precision,
-            h3_r9 text,
-            image_key text, post_type text, visibility text,
-            pinned_at timestamptz, published_at timestamptz, engagement_at timestamptz
-        )",
-    )
-    .execute(&mut *conn)
-    .await?;
-
-    copy_table(
-        &mut conn,
-        "COPY posts_stage (id, user_id, body, lat, lng, h3_r9, image_key, post_type, visibility, pinned_at, published_at, engagement_at) FROM STDIN WITH (FORMAT text)",
-        &posts,
-        posts_stage_copy_row,
-    )
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO posts
-             (id, user_id, body, location,
-              h3_r9, image_key, post_type, visibility,
-              pinned_at, published_at, engagement_at)
-         SELECT id, user_id, body,
-                ST_SetSRID(ST_MakePoint(lng, lat), 4326),
-                h3_r9, image_key, post_type::post_type, visibility::visibility,
-                pinned_at, published_at, engagement_at
-         FROM posts_stage",
-    )
-    .execute(&mut *conn)
-    .await?;
+    copy_posts_via_stage(&mut conn, &posts, posts_stage_copy_row).await?;
 
     println!("done ({:.1}s)", t.elapsed().as_secs_f32());
 
