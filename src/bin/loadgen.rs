@@ -221,10 +221,46 @@ struct FriendRequest {
 // Pools for realistic-looking profile fields so /users/{id} and /users/search exercise the
 // display_name path, not just usernames.
 const FIRST_NAMES: &[&str] = &[
-    "Alex", "Sam", "Jordan", "Taylor", "Casey", "Riley", "Morgan", "Jamie", "Avery", "Quinn",
-    "Charlie", "Skyler", "Devon", "Reese", "Drew", "Cameron", "Emerson", "Harper", "Rowan", "John", 
-    "Sage", "Geoff", "Cool Doug", "Jeremiah", "Bob", "Tarquin", "Oscar", "George", "Terry", "Bobathan", 
-    "Mark", "Sarah", "Sophie", "Rosie", "Heather", "Josita", "Gertrude", "Ermentrude", "Mary", "Michael"
+    "Alex",
+    "Sam",
+    "Jordan",
+    "Taylor",
+    "Casey",
+    "Riley",
+    "Morgan",
+    "Jamie",
+    "Avery",
+    "Quinn",
+    "Charlie",
+    "Skyler",
+    "Devon",
+    "Reese",
+    "Drew",
+    "Cameron",
+    "Emerson",
+    "Harper",
+    "Rowan",
+    "John",
+    "Sage",
+    "Geoff",
+    "Cool Doug",
+    "Jeremiah",
+    "Bob",
+    "Tarquin",
+    "Oscar",
+    "George",
+    "Terry",
+    "Bobathan",
+    "Mark",
+    "Sarah",
+    "Sophie",
+    "Rosie",
+    "Heather",
+    "Josita",
+    "Gertrude",
+    "Ermentrude",
+    "Mary",
+    "Michael",
 ];
 const LAST_NAMES: &[&str] = &[
     "Smith", "Jones", "Garcia", "Nguyen", "Patel", "Kim", "Muller", "Rossi", "Silva", "Khan",
@@ -364,7 +400,6 @@ fn generate_posts(
                 "This is where I come to read poetry",
                 "HI MUM!",
                 "HI DAD!",
-                    
             ];
             let body = bodies[i % bodies.len()].to_string();
 
