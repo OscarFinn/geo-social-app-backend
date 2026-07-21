@@ -120,6 +120,8 @@ fn dest(center_lat: f64, center_lng: f64, dx_m: f64, dy_m: f64) -> (f64, f64) {
 
 /// Draws `count` area-uniform points in the annulus `[r_lo, r_hi]` (metres) around the centre. Radius
 /// is sampled as √(u·(r_hi²−r_lo²)+r_lo²) so density is flat per unit area, not bunched at the centre.
+// Bench-only seeder helper; the args are all distinct scatter inputs, no struct earns its keep here.
+#[allow(clippy::too_many_arguments)]
 fn scatter(
     cfg: &Config,
     rng: &mut StdRng,
@@ -159,9 +161,9 @@ fn post_copy_row(buf: &mut String, p: &Post) {
     use std::fmt::Write;
     let ts = p.published_at.format("%Y-%m-%d %H:%M:%S%.6f+00");
     // body / post_type / visibility are fixed; image_key is null (\N).
-    write!(
+    writeln!(
         buf,
-        "{}\t{}\tbench map field\t{}\t{}\t{}\t\\N\ttext_only\tpublic\t{ts}\t{ts}\t{ts}\n",
+        "{}\t{}\tbench map field\t{}\t{}\t{}\t\\N\ttext_only\tpublic\t{ts}\t{ts}\t{ts}",
         p.id, p.user_id, p.lat, p.lng, p.h3_r9,
     )
     .unwrap();
