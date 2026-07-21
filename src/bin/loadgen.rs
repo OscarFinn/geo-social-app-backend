@@ -255,12 +255,14 @@ struct FriendRequest {
 // display_name path, not just usernames.
 const FIRST_NAMES: &[&str] = &[
     "Alex", "Sam", "Jordan", "Taylor", "Casey", "Riley", "Morgan", "Jamie", "Avery", "Quinn",
-    "Charlie", "Skyler", "Devon", "Reese", "Drew", "Cameron", "Emerson", "Harper", "Rowan", "Sage",
+    "Charlie", "Skyler", "Devon", "Reese", "Drew", "Cameron", "Emerson", "Harper", "Rowan", "John", 
+    "Sage", "Geoff", "Cool Doug", "Jeremiah", "Bob", "Tarquin", "Oscar", "George", "Terry", "Bobathan", 
+    "Mark", "Sarah", "Sophie", "Rosie", "Heather", "Josita", "Gertrude", "Ermentrude", "Mary", "Michael"
 ];
 const LAST_NAMES: &[&str] = &[
     "Smith", "Jones", "Garcia", "Nguyen", "Patel", "Kim", "Muller", "Rossi", "Silva", "Khan",
     "Walker", "Hayes", "Brooks", "Reed", "Foster", "Bennett", "Murphy", "Sullivan", "Ellis",
-    "Ward",
+    "Ward", "Truss", "Burnham", "Sunak", "May", "Clarkson", "Hammond", "Finn", "Baron", "Plummer",
 ];
 const BIOS: &[&str] = &[
     "Local explorer and coffee enthusiast.",
@@ -271,6 +273,8 @@ const BIOS: &[&str] = &[
     "Dog walker. Knows every park bench.",
     "Always looking for the next good spot.",
     "Hyper-local, hyper-curious.",
+    "I walk the lonely roads, to find the cool spots for you",
+    "I miss vine.",
 ];
 
 // Low-index users guaranteed a few incoming + outgoing friend requests, so the bench user
@@ -383,6 +387,17 @@ fn generate_posts(
                 "Been coming here for years, still love it",
                 "New and already feels like it belongs here",
                 "Everything you want from a local spot",
+                "[Local Politician] eats big dinners.",
+                "Why is there always a plate of bananas here?",
+                "I got stung by a bee here :(",
+                "Cool spot for a picnic",
+                "I saw a cool bird here",
+                "A pigeon likes to hang out here. Bring bread!",
+                "Used to be cool when it was less well known",
+                "This is where I come to read poetry",
+                "HI MUM!",
+                "HI DAD!",
+                    
             ];
             let body = bodies[i % bodies.len()].to_string();
 
@@ -498,6 +513,9 @@ fn generate_comments(rng: &mut StdRng, users: &[User], posts: &[Post]) -> Vec<Co
         "Is this still on? Going tomorrow",
         "Glad someone posted about this",
         "Underrated spot for sure",
+        "Wow! What a find!",
+        "Anyone want to hang out here later?",
+        "I didn't see the cool bird :(",
     ];
 
     let mut comments = Vec::new();
