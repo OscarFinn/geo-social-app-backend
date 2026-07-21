@@ -1,4 +1,5 @@
-// TODO: switch sqlx::query() to sqlx::query!() macros once offline mode is configured
+// TODO: switch sqlx::query() to sqlx::query!() macros for compile-time schema checking.
+// Offline mode is configured, so this is unblocked; rerun `cargo sqlx prepare` after each change.
 use crate::error::AppError;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;

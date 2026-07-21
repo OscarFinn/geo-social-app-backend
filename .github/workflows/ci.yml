@@ -6,6 +6,9 @@ on:
 
 env:
   DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+  # Verify query!/query_as! macros against the committed .sqlx cache at build time,
+  # not a live DB. DATABASE_URL above is still used at runtime by the #[sqlx::test] suites.
+  SQLX_OFFLINE: "true"
 
 jobs:
   test:

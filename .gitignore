@@ -9,8 +9,8 @@
 # Rust build output
 /target
 
-# SQLx offline query cache
-.sqlx
+# NB: .sqlx (SQLx offline query cache) is deliberately tracked — CI builds with
+# SQLX_OFFLINE=true and verifies query!/query_as! macros against it, with no live DB.
 
 # Internal docs — thoughts, planning, API notes, talking points (not public)
 /docs/
