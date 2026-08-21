@@ -1,12 +1,12 @@
 use super::MapPhaseTimings;
 use super::db::{
-    MAP_FAR_RADIUS_M, get_map_far, get_map_far_delta, get_map_near, get_map_near_delta,
-    get_map_stats,
+    MAP_FAR_RADIUS_M, get_map_far, get_map_far_delta, get_map_friend_resync, get_map_near,
+    get_map_near_delta, get_map_stats,
 };
-use super::models::{MapDeltaQuery, MapQuery, MapStatsQuery};
+use super::models::{MapDeltaQuery, MapFriendQuery, MapQuery, MapStatsQuery};
 use super::points_codec::{FarCell, encode_map, encode_map_delta, encode_map_stats};
 use crate::{
-    auth::middleware::Caller,
+    auth::middleware::{AuthUser, Caller},
     common::validate_coords,
     error::AppError,
     geo::{cell_id_to_u64, lat_lng_to_cells},
@@ -32,6 +32,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(map))
         .routes(routes!(map_delta))
         .routes(routes!(map_stats))
+        .routes(routes!(map_friend))
 }
 
 /// Unified map-state full load: the near (readable-disc) point layer plus the far (abstract
@@ -263,5 +264,55 @@ async fn map_stats(
     .await?;
 
     let bytes = encode_map_stats(&mut near, far, removed_cells, snapshot_at);
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+/// Friend-relationship resync: one author's posts re-anchored against the caller's current
+/// position and friend list, encoded with the `/map/delta` v5 encoder. Auth required — a
+/// guest has no relationships to resync. Out of band from the delta poll: the response's
+/// `base_time` must never be adopted as `since`.
+#[utoipa::path(
+    get,
+    path = "/map/friend",
+    tag = "Map",
+    params(MapFriendQuery),
+    responses(
+        (status = 200, description = "Near + far resync for one author (binary)", content_type = "application/octet-stream"),
+        (status = 400, description = "Invalid params, or user_id is the caller"),
+        (status = 401, description = "Unauthorized"),
+    )
+)]
+async fn map_friend(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(params): Query<MapFriendQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    validate_coords(params.lat, params.lng)?;
+    if params.user_id == auth.user_id {
+        return Err(AppError::BadRequest(
+            "user_id must not be the caller".into(),
+        ));
+    }
+
+    let friends = fetch_friend_ids(&state.pool, Caller::User(auth.user_id)).await?;
+    let (mut near, mut removed, far, removed_cells, snapshot_at) = get_map_friend_resync(
+        &state.pool,
+        params.lat,
+        params.lng,
+        auth.user_id,
+        params.user_id,
+        &friends,
+    )
+    .await?;
+
+    let bytes = encode_map_delta(
+        params.lat,
+        params.lng,
+        snapshot_at,
+        &mut near,
+        removed.as_deref_mut(),
+        Some(far),
+        Some(removed_cells),
+    );
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
 }

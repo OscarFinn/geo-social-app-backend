@@ -505,5 +505,122 @@ pub async fn get_map_stats(
     Ok((near, far_cells, removed, snapshot_at))
 }
 
+// ── Friend-relationship resync ────────────────────────────────────────────────
+
+/// One-author re-anchor for `GET /map/friend`: `subject`'s posts near `(lat, lng)`, resolved
+/// against the caller's *current* friend list — idempotent, no `since`; one call serves accept,
+/// unfriend, and being unfriended alike.
+///
+/// - **Adds**: subject's readable posts in the disc — friends-tier plus public re-sent, since
+///   `is_friend` just flipped on them.
+/// - **Removes**: only under a `friendship_removals` tombstone, capped at its `removed_at`;
+///   `None` when ungated (absent section = client no-op). The tombstone decides whether we
+///   answer at all, current readability what the answer is.
+/// - **Far cells**: subject's cells in the far cover, scoped the same way; a candidate that
+///   recomputes empty becomes a removed cell — only possible in the tombstone case.
+pub async fn get_map_friend_resync(
+    pool: &PgPool,
+    lat: f64,
+    lng: f64,
+    caller: Uuid,
+    subject: Uuid,
+    friends: &[Uuid],
+) -> Result<
+    (
+        Vec<NearPoint>,
+        Option<Vec<Uuid>>,
+        Vec<FarCell>,
+        Vec<u64>,
+        chrono::DateTime<chrono::Utc>,
+    ),
+    AppError,
+> {
+    let snapshot_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+
+    // Adds include subject's already-visible public posts: is_friend just flipped.
+    let mut near_qb = QueryBuilder::new("");
+    push_near_select(&mut near_qb, Caller::User(caller), friends);
+    near_qb
+        .push("p.user_id = ")
+        .push_bind(subject)
+        .push(" AND ");
+    push_readable_predicate_arr(&mut near_qb, Caller::User(caller), friends);
+    push_st_dwithin(&mut near_qb, lat, lng, READABLE_RADIUS_M);
+    let near = near_qb
+        .build_query_as::<NearPoint>()
+        .fetch_all(pool)
+        .await?;
+
+    // Removals only with a tombstone against subject; `None` when ungated — an absent removal
+    // section is a no-op on the client, never "nothing removed".
+    let removed_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT removed_at FROM friendship_removals WHERE user_id = $1 AND other_id = $2",
+    )
+    .bind(caller)
+    .bind(subject)
+    .fetch_optional(pool)
+    .await?;
+
+    let removed = match removed_at {
+        Some(_) if friends.contains(&subject) => {
+            // Stale tombstone, but subject is a current friend again — nothing to remove.
+            Some(Vec::new())
+        }
+        Some(removed_at) => {
+            let mut rm_qb = QueryBuilder::new("SELECT p.id FROM posts p WHERE p.user_id = ");
+            rm_qb.push_bind(subject);
+            rm_qb.push(
+                " AND p.visibility = 'friends' AND p.deleted_at IS NULL AND p.published_at <= ",
+            );
+            rm_qb.push_bind(removed_at);
+            push_st_dwithin(&mut rm_qb, lat, lng, READABLE_RADIUS_M);
+            let ids: Vec<Uuid> = rm_qb.build_query_scalar().fetch_all(pool).await?;
+            Some(ids)
+        }
+        None => None,
+    };
+
+    // Candidates scoped to what the caller may currently know — public always, friends-tier
+    // only for a current friend or capped at the tombstone. An unscoped friends-tier cell
+    // recomputing empty would leak post presence through REMOVED_CELLS.
+    let far_cover = lat_lng_to_cells(lat, lng, Resolution::Nine, MAP_FAR_RADIUS_M)?;
+    let mut cand_qb = QueryBuilder::new("SELECT DISTINCT h3_r9 FROM posts WHERE user_id = ");
+    cand_qb.push_bind(subject);
+    cand_qb.push(" AND deleted_at IS NULL AND published_at IS NOT NULL AND (visibility = 'public'");
+    if friends.contains(&subject) {
+        cand_qb.push(" OR visibility = 'friends'");
+    } else if let Some(removed_at) = removed_at {
+        cand_qb.push(" OR (visibility = 'friends' AND published_at <= ");
+        cand_qb.push_bind(removed_at);
+        cand_qb.push(")");
+    }
+    cand_qb.push(") AND h3_r9 = ANY(");
+    cand_qb.push_bind(&far_cover);
+    cand_qb.push(")");
+    let candidates: Vec<String> = cand_qb.build_query_scalar().fetch_all(pool).await?;
+
+    let by_cell = get_map_far(pool, &candidates, friends).await?;
+    let mut removed_cells: Vec<u64> = Vec::new();
+    for cell in &candidates {
+        if !by_cell.contains_key(cell) {
+            removed_cells.push(cell_id_to_u64(cell)?);
+        }
+    }
+    let far_cells: Vec<FarCell> = by_cell
+        .into_iter()
+        .map(|(cell, agg)| {
+            Ok(FarCell {
+                cell_id: cell_id_to_u64(&cell)?,
+                pulse: agg.pulse,
+                patina: agg.patina,
+                friend_ids: agg.friend_ids,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+
+    Ok((near, removed, far_cells, removed_cells, snapshot_at))
+}
+
 #[cfg(test)]
 mod tests;

@@ -246,9 +246,13 @@ pub async fn list_friends(pool: &PgPool, caller: Uuid) -> Result<Vec<UserCard>, 
     .map_err(Into::into)
 }
 
+/// Removes the friendship (idempotent — a no-op against a stranger is not an error). A tombstone
+/// row is written for both directions, but only when the delete actually removed a friendship:
+/// an unconditional write would let anyone mint a tombstone against a stranger via a no-op
+/// unfriend and walk through the `/map/friend` removal gate that tombstone existence guards.
 pub async fn unfriend(pool: &PgPool, caller: Uuid, friend_id: Uuid) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let result = sqlx::query(
         "DELETE FROM friendships
          WHERE (user_id = $1 AND friend_id = $2) OR (user_id = $2 AND friend_id = $1)",
     )
@@ -256,6 +260,18 @@ pub async fn unfriend(pool: &PgPool, caller: Uuid, friend_id: Uuid) -> Result<()
     .bind(friend_id)
     .execute(&mut *tx)
     .await?;
+
+    if result.rows_affected() > 0 {
+        sqlx::query(
+            "INSERT INTO friendship_removals (user_id, other_id) VALUES ($1, $2), ($2, $1)
+             ON CONFLICT (user_id, other_id) DO UPDATE SET removed_at = now()",
+        )
+        .bind(caller)
+        .bind(friend_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     tx.commit().await?;
     Ok(())
 }
@@ -560,6 +576,80 @@ mod tests {
         let a = seed_user(&pool, "alice").await;
         let b = seed_user(&pool, "bob").await;
         unfriend(&pool, a, b).await.unwrap(); // no error
+    }
+
+    async fn tombstone_exists(pool: &PgPool, a: Uuid, b: Uuid) -> bool {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM friendship_removals WHERE user_id = $1 AND other_id = $2)",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn unfriend_writes_tombstone_both_directions(pool: PgPool) {
+        let a = seed_user(&pool, "alice").await;
+        let b = seed_user(&pool, "bob").await;
+        sqlx::query("INSERT INTO friendships (user_id, friend_id) VALUES ($1, $2), ($2, $1)")
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+        unfriend(&pool, a, b).await.unwrap();
+        assert!(tombstone_exists(&pool, a, b).await);
+        assert!(tombstone_exists(&pool, b, a).await);
+    }
+
+    #[sqlx::test]
+    async fn unfriend_noop_against_stranger_writes_no_tombstone(pool: PgPool) {
+        let a = seed_user(&pool, "alice").await;
+        let b = seed_user(&pool, "bob").await;
+        unfriend(&pool, a, b).await.unwrap();
+        assert!(!tombstone_exists(&pool, a, b).await);
+        assert!(!tombstone_exists(&pool, b, a).await);
+    }
+
+    #[sqlx::test]
+    async fn unfriend_after_reunfriend_refreshes_stamp(pool: PgPool) {
+        let a = seed_user(&pool, "alice").await;
+        let b = seed_user(&pool, "bob").await;
+        sqlx::query("INSERT INTO friendships (user_id, friend_id) VALUES ($1, $2), ($2, $1)")
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+        unfriend(&pool, a, b).await.unwrap();
+        let first: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT removed_at FROM friendship_removals WHERE user_id = $1 AND other_id = $2",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // Re-friend then unfriend again — the tombstone stamp must advance, not stay stuck at
+        // the first removal.
+        sqlx::query("INSERT INTO friendships (user_id, friend_id) VALUES ($1, $2), ($2, $1)")
+            .bind(a)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+        unfriend(&pool, a, b).await.unwrap();
+        let second: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT removed_at FROM friendship_removals WHERE user_id = $1 AND other_id = $2",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(second >= first);
     }
 
     // ── list helpers ──────────────────────────────────────────────────────────

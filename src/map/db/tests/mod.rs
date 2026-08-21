@@ -1,5 +1,6 @@
 mod delta;
 mod far;
+mod friend_resync;
 mod guest;
 mod near;
 mod stats;

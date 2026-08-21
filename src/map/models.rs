@@ -52,3 +52,13 @@ pub struct MapStatsQuery {
     pub lng: f64,
     pub since: DateTime<Utc>,
 }
+
+/// Query params for `/map/friend` — one-author resync against the caller's current friend
+/// list; no `since`, no previous position.
+#[derive(Deserialize, IntoParams)]
+pub struct MapFriendQuery {
+    /// The author whose posts to resync.
+    pub user_id: Uuid,
+    pub lat: f64,
+    pub lng: f64,
+}
