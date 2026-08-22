@@ -13,6 +13,11 @@ routes = [
 binding = "MEDIA_BUCKET"
 bucket_name = "geosocial-media"
 
+# Backs the `/v/<variant>/<key>` transform branch — resize/re-encode inside
+# the Worker so the token check runs before any transform, not at the edge.
+[images]
+binding = "IMAGES"
+
 # MEDIA_SIGNING_SECRET is NOT set here — it is a secret:
 #   prod:  wrangler secret put MEDIA_SIGNING_SECRET
 #   local: workers/media/.dev.vars (gitignored)
