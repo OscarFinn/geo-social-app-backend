@@ -6,15 +6,19 @@ use backend::build_app;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use helpers::{get, test_state};
+use helpers::{get, response_json, test_state};
 
 #[sqlx::test]
 async fn health_returns_200(pool: PgPool) {
-    let app = build_app(test_state(pool));
+    let state = test_state(pool);
+    let expected_db = state.config.db_kind.as_str();
+    let app = build_app(state);
 
     let resp = app.oneshot(get("/health")).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
+    let body = response_json(resp).await;
+    assert_eq!(body["db"].as_str(), Some(expected_db));
 }
 
 /// `/map` responses carry the `Server-Timing` header the client uses to separate

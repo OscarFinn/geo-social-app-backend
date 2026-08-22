@@ -1,5 +1,8 @@
 pub struct Config {
     pub database_url: String,
+    /// Which database `database_url` points at, derived once at startup and
+    /// reported on `/health`.
+    pub db_kind: DbKind,
     pub jwt_secret: String,
     pub port: u16,
     /// R2 S3-API endpoint (`https://<account-id>.r2.cloudflarestorage.com`) used
@@ -17,8 +20,12 @@ impl Config {
     pub fn from_env() -> Self {
         dotenvy::dotenv().ok();
 
+        let database_url = require_env("DATABASE_URL");
+        let db_kind = DbKind::from_database_url(&database_url);
+
         Self {
-            database_url: require_env("DATABASE_URL"),
+            database_url,
+            db_kind,
             jwt_secret: require_env("JWT_SECRET"),
             port: std::env::var("PORT")
                 .unwrap_or_else(|_| "3000".to_string())
@@ -35,4 +42,78 @@ impl Config {
 
 fn require_env(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("{key} environment variable must be set"))
+}
+
+/// Which Postgres database the backend is pointed at. `/health` reports this so
+/// a client can tell a dev backend apart from prod without querying the db
+/// itself — e.g. to avoid firing real media requests while pointed at dev.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbKind {
+    Prod,
+    Dev,
+}
+
+impl DbKind {
+    /// Wire values for `/health`'s `db` field.
+    pub const PROD: &'static str = "prod";
+    pub const DEV: &'static str = "dev";
+
+    /// A database name ending in `_prod` is prod; everything else — including an
+    /// empty or unparseable URL — is dev. Failing toward dev is deliberate: the
+    /// worst case is placeholders shown against a prod db, never a real
+    /// Cloudflare hit against a dev db.
+    pub fn from_database_url(url: &str) -> Self {
+        let name = url.rsplit('/').next().unwrap_or("");
+        let name = name.split('?').next().unwrap_or("");
+        if name.ends_with("_prod") {
+            DbKind::Prod
+        } else {
+            DbKind::Dev
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DbKind::Prod => Self::PROD,
+            DbKind::Dev => Self::DEV,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suffix_match_is_prod() {
+        assert_eq!(
+            DbKind::from_database_url("postgres://oscar@localhost/pukkel_prod"),
+            DbKind::Prod
+        );
+    }
+
+    #[test]
+    fn plain_name_is_dev() {
+        assert_eq!(
+            DbKind::from_database_url("postgres://oscar@localhost/geosocial"),
+            DbKind::Dev
+        );
+    }
+
+    #[test]
+    fn empty_url_is_dev() {
+        assert_eq!(DbKind::from_database_url(""), DbKind::Dev);
+    }
+
+    #[test]
+    fn query_params_dont_defeat_suffix_match() {
+        assert_eq!(
+            DbKind::from_database_url("postgres://oscar@localhost/pukkel_prod?sslmode=require"),
+            DbKind::Prod
+        );
+        assert_eq!(
+            DbKind::from_database_url("postgres://oscar@localhost/geosocial?sslmode=require"),
+            DbKind::Dev
+        );
+    }
 }

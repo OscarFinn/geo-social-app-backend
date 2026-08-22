@@ -34,7 +34,7 @@ pub async fn delete_media_by_key(state: &AppState, key: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, DbKind};
     use sqlx::postgres::PgPoolOptions;
 
     fn dummy_state() -> AppState {
@@ -43,10 +43,12 @@ mod tests {
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .expect("lazy pool construction never fails");
+        let database_url = String::new();
         AppState::new(
             pool,
             Config {
-                database_url: String::new(),
+                db_kind: DbKind::from_database_url(&database_url),
+                database_url,
                 jwt_secret: "test-secret".to_string(),
                 port: 0,
                 r2_account_endpoint: "https://test.r2.cloudflarestorage.com".to_string(),

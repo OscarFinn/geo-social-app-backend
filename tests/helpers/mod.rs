@@ -1,16 +1,21 @@
 #![allow(dead_code)]
 
 use axum::{Router, body::Body, http::Request};
-use backend::{config::Config, state::AppState};
+use backend::{
+    config::{Config, DbKind},
+    state::AppState,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
 pub fn test_state(pool: PgPool) -> AppState {
+    let database_url = String::new();
     AppState::new(
         pool,
         Config {
-            database_url: String::new(),
+            db_kind: DbKind::from_database_url(&database_url),
+            database_url,
             jwt_secret: "test-secret".to_string(),
             port: 0,
             r2_account_endpoint: "https://test.r2.cloudflarestorage.com".to_string(),

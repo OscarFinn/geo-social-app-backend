@@ -16,13 +16,14 @@ pub mod users;
 
 use axum::{
     Json, Router,
-    extract::Request,
-    http::{Method, StatusCode, header},
+    extract::{Request, State},
+    http::{Method, header},
     middleware::{self, Next},
     response::Response,
     routing::get,
 };
 use map::MapPhaseTimings;
+use serde::Serialize;
 use state::AppState;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -56,10 +57,11 @@ pub fn build_app(state: AppState) -> Router {
     let api_clone = api.clone();
     router
         .route("/api.json", get(move || async move { Json(api_clone) }))
-        // Bare liveness probe: empty 200, no auth, no DB. Kept deliberately
-        // minimal so a client can use its round-trip time as a network-floor
-        // baseline, isolated from any server-side work.
-        .route("/health", get(|| async { StatusCode::OK }))
+        // Liveness probe: 200 with {"db":"prod"|"dev"}, no auth, no DB query — the
+        // kind is derived once from DATABASE_URL at startup and read back off
+        // state. Cheap enough for a client to use its round-trip time as a
+        // network-floor baseline.
+        .route("/health", get(health))
         .with_state(state)
         .merge(Scalar::with_url("/api", api))
         .layer(cors)
@@ -71,6 +73,17 @@ pub fn build_app(state: AppState) -> Router {
         // Outermost so its timer wraps compression too: the client subtracts this
         // from its observed round-trip to separate server work from the network.
         .layer(middleware::from_fn(server_timing))
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    db: &'static str,
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        db: state.config.db_kind.as_str(),
+    })
 }
 
 /// Stamp `/map` responses with a `Server-Timing` header. `total;dur=<ms>` is the
