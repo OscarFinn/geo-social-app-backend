@@ -17,7 +17,7 @@ pub mod users;
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{Method, header},
+    http::{HeaderValue, Method, header},
     middleware::{self, Next},
     response::Response,
     routing::get,
@@ -28,13 +28,15 @@ use state::AppState;
 use std::fmt::Write as _;
 use std::time::Instant;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_scalar::{Scalar, Servable};
 
 pub fn build_app(state: AppState) -> Router {
+    // The only browser client is the Scalar docs page, which is same-origin and
+    // never preflights. This list exists to refuse every other site.
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin([HeaderValue::from_static("https://api.joinpatina.app")])
         .allow_methods([
             Method::GET,
             Method::POST,
