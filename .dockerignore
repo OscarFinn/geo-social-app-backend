@@ -1,0 +1,15 @@
+target
+.env
+.env.*
+.git
+.github
+docs
+tests
+benchmarks
+workers
+CLAUDE.md
+architecture.md
+*.md
+.claude
+.DS_Store
+image.png
