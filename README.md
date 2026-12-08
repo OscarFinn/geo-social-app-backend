@@ -1,27 +1,26 @@
-# Geo-Social App — Backend
+# Patina — Backend
+
+Part of **Patina**: [app](https://github.com/OscarFinn/geo-social-app-frontend) · [backend](https://github.com/OscarFinn/geo-social-app-backend) · [map renderer](https://github.com/OscarFinn/map-patina)
 
 A location-based social platform where posts are tied to the GPS coordinates they were created
 at, and are only **readable** to users physically within a radius of that point. Beyond that
-radius, a privacy-preserving **discovery** layer shows that activity *exists* nearby without
-revealing exactly where — encouraging people to explore their surroundings to unlock content.
+radius, the **far** zone shows that activity *exists* without revealing exactly where —
+encouraging people to explore their surroundings to unlock content.
 
 Rust API backend (Axum + PostgreSQL/PostGIS). Also a deliberate exercise in Rust and in
-geospatial data modelling.
-
-> **Status:** MVP 1 complete (core posting, geospatial reads, votes, comments, soft-delete).
-> MVP 2 (social graph, private posts, profiles, notifications) is in planning.
+geospatial data modelling. Query performance was measured with benchmarking.
 
 ## The core idea
 
-Two concentric zones are computed from the user's current position:
+Two zones are computed from the user's current position:
 
-- **Readable zone (0–500m):** full post content is returned.
-- **Discovery zone (500m–~5km):** only aggregate presence per area (a post count), never
-  coordinates or content — so you can see "something's happening over there" without it leaking
-  precise locations.
+- **Near (0–500 m):** full post content is returned.
+- **Far (beyond 500 m):** map cells carry two signals, never coordinates or content —
+  *pulse* (recent activity, rewarding a cell that's picking up against its own history)
+  and *patina* (long-term build-up, capped per author so no one person dominates).
 
-A post's location is fixed at creation and immutable. The only way to read a post from outside
-the readable zone is to be its author.
+A post's location is fixed at creation. The only way to read a post from the far zone is
+to be its author.
 
 ## Stack
 
@@ -30,6 +29,12 @@ the readable zone is to be its author.
 - **Spatial indexing:** [H3](https://h3geo.org/) (hexagonal hierarchical index) via `h3o`
 - **Auth:** JWT (`jsonwebtoken`) with Argon2 password hashing
 - **DB access:** `sqlx` (async, compile-time-checkable)
+- **Media:** clients upload straight to Cloudflare R2 with presigned URLs; the bucket is
+  private and a Cloudflare Worker serves images after checking a signed per-file token
+- **Sessions:** short-lived JWTs plus rotating refresh tokens
+- **Map payloads:** a compact custom binary format
+- **API docs:** OpenAPI generated with utoipa, served at `/api.json`
+- **Hosting:** Fly.io, with CI on GitHub Actions
 - **Frontend:** Flutter (separate repository)
 
 ## How it works (architecture)
@@ -100,23 +105,38 @@ point at a Postgres instance the user can create databases on. Development is te
 
 Bearer-JWT authenticated JSON API. Briefly:
 
-- **Auth** — `POST /auth/register`, `POST /auth/login`
-- **Posts** — create, single fetch (radius-gated), map tiles, feed, discovery clusters, a
-  lightweight `feed/changed` poll + `stats` for incremental refresh, votes, soft-delete /
-  restore / permanent-delete
-- **Comments** — list / create / delete (flat, no threading)
-- **Me** — own posts, own soft-deleted posts
+- **Auth** — register, login, refresh, logout
+- **Map** — `/map` and `/map/delta` (binary: nearby posts + far-cell signals),
+  `/map/stats`, `/map/friend` (re-sync after a friendship changes)
+- **Posts** — create, drafts and publish, fetch one or by ids, votes, stats,
+  soft-delete / restore / permanent delete
+- **Comments** — list, create, delete
+- **Friends** — send / accept requests, incoming and outgoing lists, friends list, unfriend
+- **Users** — profiles, a user's posts, search
+- **Media** — presigned upload URLs
 
 ## Repository layout
 
 ```
 src/
-  auth/        register/login, JWT, password hashing, auth extractor
-  posts/       posting, geospatial reads, votes, soft-delete lifecycle
-  comments/    flat comments
-  bin/seed.rs  demo data generator
-  error.rs     AppError → HTTP mapping
-  config.rs    environment configuration
-migrations/    SQL schema migrations (applied on startup)
-tests/         integration tests
+  auth/      register/login, JWT, refresh-token sessions
+  posts/     posting, drafts, votes, soft-delete lifecycle
+  comments/  flat comments
+  map/       binary map endpoints, far-cell signals
+  codec/     shared binary format primitives
+  social/    friend requests and friendships
+  users/     profiles and search
+  media/     R2 upload URLs and file cleanup
+  bin/       seed data, benchmark and load generators
+workers/media/  Cloudflare Worker that serves images
+benchmarks/     query benchmark scripts
+migrations/     SQL migrations (applied on startup)
+tests/          integration tests
 ```
+
+## License
+
+Copyright © 2026 Oscar Finn. All rights reserved.
+
+This code is public for portfolio viewing only. No license is granted to use, copy,
+modify, or distribute it.
